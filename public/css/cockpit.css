@@ -261,3 +261,28 @@
 .params-add { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-top: 12px; }
 .params-add label { display: flex; flex-direction: column; gap: 4px; }
 .rail__params { align-self: flex-start; }
+
+/* ---------- Vue consolidée contribution vs objectif ---------- */
+.consol-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 28px; }
+@media (max-width: 1100px) { .consol-grid { grid-template-columns: minmax(0, 1fr); } }
+.consol-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+.consol-head b { font: 800 13px var(--display); text-transform: uppercase; letter-spacing: .02em; }
+.consol-head span { font: 700 11px var(--body); color: var(--ck-muted); }
+.consol-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.consol-table th { text-align: left; font: 700 10px var(--body); text-transform: uppercase; letter-spacing: .08em; color: var(--ck-muted); padding: 6px 6px; border-bottom: 2px solid var(--ck-text); }
+.consol-table td { padding: 7px 6px; border-bottom: 1px solid var(--ck-border); vertical-align: middle; }
+.consol-table td:first-child { font-weight: 700; }
+.consol-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.consol-table .num small { display: block; font-size: 10.5px; color: var(--ck-muted); font-weight: 400; }
+.consol-table .num b { font: 800 13px var(--display); letter-spacing: -.01em; }
+.consol-table .good b { color: var(--green); } .consol-table .bad b { color: var(--red); }
+.cockpit.night .consol-table .good b { color: #6EE7B7; } .cockpit.night .consol-table .bad b { color: #FCA5A5; }
+.consol-table tr.tot td { background: var(--jaune); color: var(--charbon); border-bottom: 0; }
+.consol-table tr.tot .num small { color: rgba(28,28,28,.65); }
+.consol-table tr.tot .good b, .consol-table tr.tot .bad b { color: var(--charbon); }
+.consol-table .bar { width: 22%; min-width: 90px; }
+.consol-bar { height: 10px; background: var(--ck-grid); border: 1px solid var(--ck-border); position: relative; }
+.consol-bar i { position: absolute; inset: 0 auto 0 0; background: var(--ck-text); }
+.consol-bar i.good { background: var(--green); } .consol-bar i.bad { background: var(--red); }
+.consol-bar em { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ck-text); transform: translateX(-50%); }
+tr.tot .consol-bar { background: rgba(255,255,255,.5); border-color: rgba(28,28,28,.25); } tr.tot .consol-bar em { background: var(--charbon); }

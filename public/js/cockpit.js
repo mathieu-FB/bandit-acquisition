@@ -144,6 +144,16 @@
     engineCard('ckEngineEcom', 'E-commerce', d.mtd.ecom, d.todayEcom, d.targets.ecom, d.month, streakHtml);
     engineCard('ckEngineAmazon', 'Amazon', d.mtd.amazon, d.todayAmazon, d.targets.amazon, d.month);
     engineCard('ckEngineB2b', 'B2B', d.mtd.b2b, d.todayB2b, d.targets.b2b, d.month);
+    // vue consolidée : contribution vs objectif (mois et trimestre)
+    const consol = (block, label, days) => {
+      const rows = [['ecom', 'E-commerce'], ['amazon', 'Amazon'], ['b2b', 'B2B']].map(([k, name]) => { const c = block[k]; return { name, ca: c.ca || 0, contribution: c.contribution || 0, pct: c.ca > 0 ? c.contribution_pct : null, target_pct: c.target_pct, target_val: (c.ca || 0) * (c.target_pct || 0) / 100 }; });
+      const tot = rows.reduce((a, r) => { a.ca += r.ca; a.contribution += r.contribution; a.target_val += r.target_val; return a; }, { name: 'Total', ca: 0, contribution: 0, target_val: 0 });
+      tot.pct = tot.ca > 0 ? tot.contribution / tot.ca * 100 : null; tot.target_pct = tot.ca > 0 ? tot.target_val / tot.ca * 100 : null;
+      const line = (r, isTot) => { const delta = r.contribution - r.target_val; const ok = r.ca > 0 && delta >= 0; const ratio = r.target_val > 0 ? Math.min(140, r.contribution / r.target_val * 100) : 0;
+        return `<tr class="${isTot ? 'tot' : ''}"><td>${esc(r.name)}</td><td class="num">${r.ca ? eurK(r.ca) : '—'}</td><td class="num"><b>${r.ca ? eurK(r.contribution) : '—'}</b><small>${r.pct != null ? pct(r.pct, 1) : '—'}</small></td><td class="num">${r.ca ? eurK(r.target_val) : '—'}<small>${r.target_pct != null ? pct(r.target_pct, isTot ? 1 : 0) : '—'}</small></td><td class="num ${!r.ca ? '' : ok ? 'good' : 'bad'}"><b>${r.ca ? (delta >= 0 ? '+' : '−') + eurK(Math.abs(delta)) : '—'}</b><small>${r.ca && r.pct != null ? (r.pct - r.target_pct >= 0 ? '+' : '−') + Math.abs(r.pct - r.target_pct).toFixed(1).replace('.', ',') + ' pt' : ''}</small></td><td class="bar"><div class="consol-bar"><i class="${ok ? 'good' : 'bad'}" style="width:${Math.min(100, ratio / 1.4)}%"></i><em style="left:${100 / 1.4}%"></em></div></td></tr>`; };
+      return `<div class="consol-block"><div class="consol-head"><b>${esc(label)}</b><span>${days}</span></div><table class="consol-table"><thead><tr><th>Moteur</th><th class="num">CA HT</th><th class="num">Contribution</th><th class="num">Objectif</th><th class="num">Écart</th><th class="bar">vs objectif</th></tr></thead><tbody>${rows.map(r => line(r, false)).join('')}${line(tot, true)}</tbody></table></div>`;
+    };
+    $('ckConsol').innerHTML = consol(d.mtd, `Mois en cours · ${esc(d.month.period)}`, `J${d.month.daysElapsed} / ${d.month.daysInMonth}`) + consol(d.qtd, `Trimestre · ${esc(d.quarter.label)}`, `J${d.quarter.daysElapsed} / ${d.quarter.daysTotal}`);
     // total
     const tot = d.mtd.total;
     $('ckTotalLine').innerHTML = `Mois en cours, tous moteurs : CA <b>${eur(tot.ca)}</b> · contribution <b>${eur(tot.contribution)}</b> (${pct(tot.contribution_pct, 1)}) · trimestre ${esc(d.quarter.label)} : CA <b>${eur(d.qtd.total.ca)}</b>${d.targets.ecom.caQ ? ` sur ${eurK((d.targets.ecom.caQ || 0) + (d.targets.amazon.caQ || 0) + (d.targets.b2b.caQ || 0))} visés` : ''}`;
@@ -155,7 +165,7 @@
     $('ckMoves').innerHTML = mv.length ? mv.map(m => `<li><span class="name">${esc(m.type)}</span><span class="amt">${eurK(m.this_week)} <small>vs ${eurK(m.last_week)}</small></span><span class="ck-delta ${m.delta_pct > 3 ? 'up' : m.delta_pct < -3 ? 'down' : 'flat'}">${m.delta_pct > 0 ? '+' : ''}${m.delta_pct.toFixed(0)} %</span></li>`).join('') : '<li class="muted">Semaine en cours vs semaine précédente : pas encore assez de données.</li>';
     // alertes
     const al = d.alerts || [];
-    $('ckAlerts').innerHTML = al.length ? al.map(a => `<li class="ck-alert ${esc(a.level)}"><span></span><div><b>${esc(a.title)}</b><small>${esc(a.detail || '')}</small></div>${a.href ? `<a href="${esc(a.href)}">${esc(a.action || 'Voir')}</a>` : ''}</li>`).join('') : '<li class="ck-alerts-empty">Rien à signaler. Tout roule.</li>';
+    $('ckAlerts').innerHTML = al.length ? al.map(a => `<li class="ck-alert ${esc(a.level)}"><div><b>${esc(a.title)}</b><small>${esc(a.detail || '')}</small></div>${a.href ? `<a href="${esc(a.href)}">${esc(a.action || 'Voir')}</a>` : ''}</li>`).join('') : '<li class="ck-alerts-empty">Rien à signaler. Tout roule.</li>';
     $('ckAlertCount').textContent = al.length ? `${al.length}` : '0';
     // bande de chaleur 30 jours
     const max = Math.max(1, ...last.map(x => x.ca));
