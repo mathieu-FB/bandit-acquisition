@@ -696,6 +696,7 @@ async function loadDashboard() {
 
     // Load Recharge data (non-blocking)
     loadRechargeData();
+    if (window.Cockpit) Cockpit.loadEcomContribution();
 
   } catch (err) {
     console.error('Failed to load dashboard:', err);
@@ -1231,6 +1232,7 @@ async function loadProductBreakdown(period) {
 
     // Detailed types table (initial render: all types, no filter)
     renderProductTypesTable();
+    if (window.Cockpit) Cockpit.loadMarginProducts();
 
     // Category card click → filter the detailed table on that category
     document.querySelectorAll('#productCategoriesList .product-cat-card').forEach(card => {
@@ -2139,6 +2141,7 @@ async function loadAmazonDashboard(force, days) {
     loading.style.display = 'none';
     results.style.display = 'block';
     amazonLoaded = true;
+    if (window.Cockpit) Cockpit.loadAmazonContribution();
 
   } catch (err) {
     console.error('Amazon dashboard error:', err);
@@ -2295,6 +2298,7 @@ async function loadB2BReport(range) {
     loading.style.display = 'none';
     kpis.style.opacity = '1';
     b2bLoaded = true;
+    if (window.Cockpit) Cockpit.loadB2BContribution();
   } catch (err) {
     console.error('[B2B] Load error:', err);
     loading.style.display = 'none';
@@ -2854,8 +2858,10 @@ function switchTab(tabId) {
   document.querySelector(`.tab-btn[data-tab="${tabId}"]`).classList.add('active');
   document.getElementById(`tab-${tabId}`).classList.add('active');
 
+  if (tabId === 'cockpit' && window.Cockpit) Cockpit.start();
   if (tabId === 'amazon') loadAmazonDashboard();
   if (tabId === 'b2b' && !b2bLoaded) loadB2BReport('mtd');
+  if (tabId === 'abonnes' && window.Cockpit && !Cockpit.isSubsLoaded()) Cockpit.loadSubscribers();
   if (tabId === 'linkedin') initLinkedinTab();
 
   // Show/hide toolbar based on context
@@ -2973,6 +2979,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   loadStatus();
   loadObjectives();
   loadDashboard();
+  if (window.Cockpit && document.querySelector('.tab-btn.active')?.dataset.tab === 'cockpit') Cockpit.start();
 
   // Auto-refresh dashboard every 5 minutes
   setInterval(() => {
@@ -2993,7 +3000,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const activeTab = document.querySelector('.tab-btn.active')?.dataset.tab;
     const activeSubTab = document.querySelector('.subtab-btn.active')?.dataset.subtab;
 
-    if (activeTab === 'amazon') {
+    if (activeTab === 'cockpit') {
+      if (window.Cockpit) Cockpit.load(true);
+    } else if (activeTab === 'abonnes') {
+      if (window.Cockpit) Cockpit.loadSubscribers('refresh');
+    } else if (activeTab === 'amazon') {
       amazonLoaded = false;
       loadAmazonDashboard(true);
     } else if (activeTab === 'ecommerce') {

@@ -10,6 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@800&family=Lato:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/bandit-ui.css">
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/cockpit.css">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
 <body>
@@ -20,14 +21,17 @@
       <span>Acquisition</span>
     </a>
     <nav class="tab-nav rail__nav" aria-label="Sections">
-      <button class="tab-btn active" data-tab="ecommerce"><i>01</i>E-commerce</button>
+      <button class="tab-btn active" data-tab="cockpit"><i>00</i>Cockpit</button>
+      <button class="tab-btn" data-tab="ecommerce"><i>01</i>E-commerce</button>
       <button class="tab-btn" data-tab="amazon"><i>02</i>Amazon</button>
       <button class="tab-btn" data-tab="b2b"><i>03</i>B2B</button>
-      <button class="tab-btn" data-tab="linkedin"><i>04</i>LinkedIn</button>
-      <a class="tab-btn tab-btn--link" href="/stock.html"><i>05</i>Stock &amp; Réappro</a>
+      <button class="tab-btn" data-tab="abonnes"><i>04</i>Abonnés</button>
+      <button class="tab-btn" data-tab="linkedin"><i>05</i>LinkedIn</button>
+      <a class="tab-btn tab-btn--link" href="/stock.html"><i>06</i>Stock &amp; Réappro</a>
     </nav>
     <div class="rail__foot">
       <div class="status-dots" id="statusDots"></div>
+      <button class="btn btn-ghost btn-sm rail__params" data-open-params title="Paramètres de marge et objectifs">Paramètres &amp; objectifs</button>
       <button class="btn btn-ghost btn-sm rail__logout" id="btnLogout" onclick="logout()" title="Déconnexion" style="display:none;">Déconnexion</button>
     </div>
   </aside>
@@ -83,8 +87,97 @@
     <p>Chargement des données...</p>
   </div>
 
+  <!-- TAB: COCKPIT -->
+  <div class="tab-content active" id="tab-cockpit">
+    <div class="cockpit" id="cockpitPage">
+      <div class="ck-loading" id="ckLoading" style="display:none;"><div class="spinner"></div><p>Mise en route du cockpit…</p></div>
+      <div class="ck-head">
+        <div>
+          <span class="ck-kicker"><span class="live"></span>Pilotage temps réel · e-commerce, Amazon, B2B</span>
+          <h2 style="margin-top:8px">Le <mark class="hl">cockpit</mark> Bandit</h2>
+        </div>
+        <div class="ck-head-meta">
+          <div class="ck-clock" id="ckClock">--:--<small>—</small></div>
+          <div class="ck-period-chip" id="ckPeriodMonth">Mois<b>—</b></div>
+          <div class="ck-period-chip" id="ckPeriodQuarter">Trimestre<b>—</b></div>
+          <div class="ck-head-actions">
+            <button class="btn btn-ghost btn-sm" id="ckNight">Mode nuit</button>
+            <button class="btn btn-ghost btn-sm" id="ckRefresh" title="Recharger les données du cockpit">Actualiser</button>
+            <button class="btn btn-primary btn-sm" data-open-params>Objectifs</button>
+          </div>
+        </div>
+      </div>
+      <div class="ck-error" id="ckError" style="display:none;"></div>
+
+      <div class="ck-row ck-row--hero">
+        <div class="ck-card ck-hero">
+          <div class="ck-hero-main">
+            <span class="ck-kicker">Aujourd'hui · e-commerce (HT)</span>
+            <div class="ck-big"><span id="ckTodayCa">0 €</span></div>
+            <div class="ck-hero-sub">
+              <div class="ck-stat"><b id="ckTodayOrders">—</b><span>commandes</span></div>
+              <div class="ck-stat"><b id="ckTodayAov">—</b><span>panier moyen</span></div>
+              <div class="ck-stat"><b id="ckTodayContrib">—</b><span>contribution</span></div>
+              <div class="ck-stat"><b id="ckTodayNew">—</b><span>nouveaux clients</span></div>
+            </div>
+            <div class="ck-hero-spark"><canvas id="ckHeroSpark"></canvas></div>
+            <div class="ck-hero-foot" id="ckHeroFoot">—</div>
+          </div>
+          <div class="ck-ring" title="Anneau sombre : CA réalisé en % de l'objectif du jour. Anneau blanc : part du jour attendue à cette heure (profil des 28 derniers jours).">
+            <svg viewBox="0 0 196 196"><circle class="track" cx="98" cy="98" r="84"/><circle class="expect" id="ckRingExpect" cx="98" cy="98" r="84"/><circle class="actual" id="ckRingActual" cx="98" cy="98" r="84"/></svg>
+            <div class="ck-ring-label"><b id="ckRingPct">—</b><span id="ckRingHint">objectif du jour</span><span class="pace-tag" id="ckPaceTag" style="display:none"></span></div>
+          </div>
+        </div>
+        <div class="ck-card ck-feed">
+          <span class="ck-kicker"><span class="live"></span>En direct · commandes</span>
+          <span class="ck-feed-pulse" id="ckFeedPulse"></span>
+          <ul class="ck-feed-list" id="ckFeed"></ul>
+        </div>
+      </div>
+
+      <div class="ck-row ck-row--3">
+        <div class="ck-card ck-engine" id="ckEngineEcom"></div>
+        <div class="ck-card ck-engine" id="ckEngineAmazon"></div>
+        <div class="ck-card ck-engine" id="ckEngineB2b"></div>
+      </div>
+      <p class="ck-engine-meta" id="ckTotalLine" style="margin:-2px 0 14px"></p>
+
+      <div class="ck-row ck-row--bottom">
+        <div class="ck-card">
+          <span class="ck-kicker">Podium · marge brute du mois</span>
+          <div class="ck-podium" id="ckPodium"></div>
+        </div>
+        <div class="ck-card">
+          <span class="ck-kicker">Mouvements · cette semaine vs la précédente</span>
+          <ul class="ck-moves" id="ckMoves"></ul>
+        </div>
+        <div class="ck-card">
+          <span class="ck-kicker">Alertes <span class="ck-badge off-track" id="ckAlertCount">0</span></span>
+          <ul class="ck-alerts" id="ckAlerts"></ul>
+        </div>
+      </div>
+
+      <div class="ck-row ck-row--bottom">
+        <div class="ck-card">
+          <span class="ck-kicker">30 derniers jours · intensité du CA e-commerce</span>
+          <div class="ck-heat" id="ckHeat"></div>
+          <div class="ck-heat-legend" id="ckHeatLegend"></div>
+        </div>
+        <div class="ck-card">
+          <span class="ck-kicker">Abonnés</span>
+          <div id="ckSubs"></div>
+        </div>
+        <div class="ck-card">
+          <span class="ck-kicker">Fiabilité du coût produit</span>
+          <div id="ckCosts"></div>
+        </div>
+      </div>
+      <p class="muted" id="ckGenerated" style="text-align:right"></p>
+    </div>
+  </div><!-- /tab-cockpit -->
+
   <!-- TAB: E-COMMERCE -->
-  <div class="tab-content active" id="tab-ecommerce">
+  <div class="tab-content" id="tab-ecommerce">
 
   <!-- SUB-TAB NAVIGATION -->
   <nav class="subtab-nav">
@@ -224,6 +317,19 @@
 
   <!-- DASHBOARD -->
   <main class="dashboard">
+    <!-- CONTRIBUTION E-COMMERCE -->
+    <section class="grid grid-1 contrib-section" id="ecomContribution" style="display:none;">
+      <div class="card">
+        <div class="card-header">
+          <h3>Contribution e-commerce</h3>
+          <div class="card-info" title="CA HT (produits + port facturé) − coût produit (Shopify) − transport (grille Colissimo France / Chronopost export) − marketing (pub après déduction notoriété + freelance). Objectif : il doit rester 19 % du CA.">i</div>
+        </div>
+        <div class="contrib-grid">
+          <div id="ecomContributionBox"></div>
+          <div class="contrib-daily"><canvas id="ecomContributionChart"></canvas></div>
+        </div>
+      </div>
+    </section>
     <!-- ROW 1: Main KPIs -->
     <section class="grid grid-3">
       <div class="card card--hero" id="card-netSales">
@@ -575,6 +681,28 @@
         </div>
 
         <!-- Detailed type table -->
+        <section class="margin-section" id="marginSection" style="display:none;">
+          <h3 class="product-table-title">Marge par produit</h3>
+          <div class="margin-grid">
+            <div class="card">
+              <div class="card-header"><h3>Podium marge brute</h3><div class="card-info" title="CA HT − coût unitaire Shopify × unités, sur la période sélectionnée">i</div></div>
+              <div class="ck-podium margin-podium" id="marginPodium"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h3>Marge par type de produit</h3></div>
+              <div id="marginTypes"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h3>Rythme hebdomadaire par type</h3><div class="card-info" title="CA HT par semaine (lundi) pour les 10 types les plus rentables">i</div></div>
+              <div id="marginHeat" style="overflow:auto"></div>
+            </div>
+            <div class="card margin-missing">
+              <div class="card-header"><h3>Références sans coût</h3></div>
+              <div id="marginMissing"></div>
+            </div>
+          </div>
+        </section>
+
         <div class="product-types-table-wrap">
           <div class="product-table-header">
             <h3 class="product-table-title" id="productTableTitle">Détail par type de produit</h3>
@@ -1003,6 +1131,11 @@
           </div>
         </section>
 
+        <!-- CONTRIBUTION AMAZON -->
+        <section class="meta-section">
+          <div class="card" id="amazonContribution"></div>
+        </section>
+
         <!-- TOP 5 PRODUCTS -->
         <section class="meta-section">
           <h2 class="meta-section-title">Top 5 Produits</h2>
@@ -1079,6 +1212,9 @@
         <!-- Objectives -->
         <div class="b2b-objectives" id="b2bObjectives"></div>
 
+        <!-- Contribution B2B -->
+        <div class="b2b-chart-card" id="b2bContribution" style="padding:18px 20px;margin-bottom:24px"></div>
+
         <!-- Charts + Table row -->
         <div class="b2b-bottom-grid">
           <!-- Pie chart: CA par source -->
@@ -1133,6 +1269,63 @@
   </div><!-- /tab-b2b -->
 
   <!-- TAB: LINKEDIN -->
+  <!-- TAB: ABONNÉS -->
+  <div class="tab-content" id="tab-abonnes">
+    <div class="subs-page" id="subsPage">
+      <div class="ck-loading" id="subsLoading" style="display:none;"><div class="spinner"></div><p>Synchronisation Recharge…</p></div>
+      <div class="subs-toolbar">
+        <div>
+          <span class="ui-kicker">Recharge · abonnements</span>
+          <div class="muted" id="subsSync">—</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-ghost btn-sm" id="subsFull" title="Recharge tout l'historique (plus long)">Resynchro complète</button>
+          <button class="btn btn-primary btn-sm" id="subsRefresh">Actualiser</button>
+        </div>
+      </div>
+      <div class="subs-empty" id="subsEmpty" style="display:none;"><h3>Abonnés indisponibles</h3><p>Recharge n'est pas configuré ou la première synchronisation n'a pas encore eu lieu.</p></div>
+      <div id="subsContent" style="display:none;">
+        <div class="subs-kpis" id="subsKpis"></div>
+        <div class="subs-grid">
+          <div class="card card-chart">
+            <div class="card-header"><h3>Nouveaux, résiliés et base active · 12 mois</h3></div>
+            <div class="card-chart-area" style="height:240px"><canvas id="subsMonthlyChart"></canvas></div>
+          </div>
+          <div class="card card-chart">
+            <div class="card-header"><h3>Actifs par catégorie</h3></div>
+            <div class="card-chart-area" style="height:240px"><canvas id="subsCategoryChart"></canvas></div>
+          </div>
+        </div>
+        <div class="subs-grid">
+          <div class="card">
+            <div class="card-header"><h3>Cohortes de rétention</h3><div class="card-info" title="Pour chaque mois de souscription, % des abonnements encore actifs k mois plus tard">i</div></div>
+            <div id="subsCohorts" style="overflow:auto"></div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>Rétention à 6 mois par catégorie</h3></div>
+            <div id="subsRetentionCat"></div>
+          </div>
+        </div>
+        <div class="subs-grid">
+          <div class="card">
+            <div class="card-header"><h3>Paiements en échec</h3><div class="card-info" title="Charges Recharge en erreur : relancer le client ou mettre à jour le moyen de paiement">i</div></div>
+            <div id="subsFailed" style="overflow:auto"></div>
+          </div>
+          <div>
+            <div class="card" style="margin-bottom:12px">
+              <div class="card-header"><h3>Produits les plus abonnés</h3></div>
+              <div id="subsProducts"></div>
+            </div>
+            <div class="card">
+              <div class="card-header"><h3>Motifs de résiliation · 3 mois</h3></div>
+              <div id="subsReasons"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div><!-- /tab-abonnes -->
+
   <div class="tab-content" id="tab-linkedin">
     <div class="li-page">
 
@@ -1247,13 +1440,47 @@
   </div><!-- /tab-linkedin -->
   </div><!-- /page -->
 
+  <!-- MODALE PARAMÈTRES & OBJECTIFS -->
+  <div class="modal-overlay" id="paramsModal">
+    <div class="modal">
+      <div class="modal-header"><h3>Paramètres &amp; <mark class="hl">objectifs</mark></h3><button class="modal-close" id="paramsClose" aria-label="Fermer">×</button></div>
+      <div class="modal-body">
+        <div class="params-tabs">
+          <button class="btn btn-ghost btn-sm active" data-pane="paramsPaneObj">Objectifs</button>
+          <button class="btn btn-ghost btn-sm" data-pane="paramsPaneParams">Hypothèses de marge</button>
+        </div>
+        <div class="params-pane active" id="paramsPaneObj">
+          <p class="muted">Objectifs mensuels et trimestriels par moteur. Le CA est HT en euros, les ratios en % du CA. Ils pilotent les cartes Objectifs, le cockpit et les alertes.</p>
+          <div id="objTable"></div>
+          <div class="params-add">
+            <label>Moteur<select id="objAddScope"><option value="ecom">E-commerce</option><option value="amazon">Amazon</option><option value="b2b">B2B</option></select></label>
+            <label>Période<input type="text" id="objAddPeriod" placeholder="2027-01 ou 2027-Q1" style="width:150px"></label>
+            <label>Métrique<select id="objAddMetric"><option value="ca">CA (€)</option><option value="ratio">Ratio marketing (%)</option><option value="tacos">TACOS (%)</option></select></label>
+            <label>Valeur<input type="number" step="any" id="objAddTarget" style="width:130px"></label>
+          </div>
+        </div>
+        <div class="params-pane" id="paramsPaneParams">
+          <p class="muted">Hypothèses utilisées dans le calcul de contribution. Le coût produit vient de Shopify (coût unitaire de la variante) avec repli sur le référentiel stock.</p>
+          <div class="params-grid" id="paramsFields"></div>
+          <div class="params-section-title">Coûts produit</div>
+          <button class="btn btn-ghost btn-sm" id="paramsSyncCosts">Resynchroniser les coûts Shopify</button>
+        </div>
+        <div class="params-foot">
+          <span class="muted" id="paramsStatus"></span>
+          <button class="btn btn-primary" id="paramsSave">Enregistrer</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="js/bandit-ui.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/cockpit.js"></script>
   <script>
     // Lien profond : /#amazon, /#b2b, /#linkedin (utilisé par le rail de la page Stock)
     window.addEventListener('load', function () {
       var t = (location.hash || '').slice(1);
-      if (['ecommerce', 'amazon', 'b2b', 'linkedin'].indexOf(t) >= 0 && typeof switchTab === 'function') setTimeout(function () { switchTab(t); }, 50);
+      if (['cockpit', 'ecommerce', 'amazon', 'b2b', 'abonnes', 'linkedin'].indexOf(t) >= 0 && typeof switchTab === 'function') setTimeout(function () { switchTab(t); }, 50);
     });
   </script>
 </body>
