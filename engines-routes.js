@@ -17,6 +17,35 @@ function register(app, h) {
   const monthsBetween = (start, end) => { const out = []; let m = monthKeyOf(start); while (m <= monthKeyOf(end)) { out.push(m); const [y, mm] = m.split('-').map(Number); m = `${mm === 12 ? y + 1 : y}-${String(mm === 12 ? 1 : mm + 1).padStart(2, '0')}`; } return out; };
 
   // ---------- Amazon ----------
+  // Détail par référence : unités et CA (HT) du mois par ASIN, coût unitaire apparié par SKU.
+  // Le ratio coût/CA est calculé sur les références appariées uniquement, puis appliqué au CA total.
+  function amazonCogsDetail(start, end) {
+    const rows = [];
+    for (const mk of monthsBetween(start, end)) {
+      const prods = cache.getAmazonMonth(mk) || {};
+      for (const p of Object.values(prods)) {
+        const u = p.units || 0; const caHt = (p.ca || 0) / 1.2;
+        const c = margin.resolveCostLoose(p.sku);
+        rows.push({ month: mk, asin: p.asin, sku: p.sku || '', name: p.name || '', units: u, ca_ht: caHt, cost: c.cost || null, source: c.source || null, match: c.match, cogs: c.cost ? u * c.cost : 0, ratio_pct: c.cost && caHt > 0 ? u * c.cost / caHt * 100 : null });
+      }
+    }
+    const t = rows.reduce((a, r) => { a.units += r.units; a.caProducts += r.ca_ht; if (r.cost) { a.unitsCosted += r.units; a.caMatched += r.ca_ht; a.cogs += r.cogs; } return a; }, { units: 0, unitsCosted: 0, caProducts: 0, caMatched: 0, cogs: 0 });
+    const coverage = t.units > 0 ? t.unitsCosted / t.units : 0;
+    const cogsRatio = t.caMatched > 0 ? t.cogs / t.caMatched : 0;
+    rows.sort((a, b) => b.ca_ht - a.ca_ht);
+    return { ...t, coverage, cogsRatio, rows };
+  }
+
+  app.get('/api/contribution/amazon/detail', async (req, res) => {
+    try {
+      const { start, end } = req.query;
+      if (!start || !end) return res.status(400).json({ error: 'start et end requis' });
+      const c = await amazonContribution(start, end);
+      const d = amazonCogsDetail(start, end);
+      res.json({ start, end, period: { ca: c.ca, cogs: c.cogs, fees: c.fees, ship_cost: c.ship_cost, ads: c.ads, contribution: c.contribution, contribution_pct: c.contribution_pct }, totals: { units: d.units, units_costed: d.unitsCosted, coverage: d.coverage, ca_products: d.caProducts, ca_matched: d.caMatched, cogs_matched: d.cogs, cogs_ratio: d.cogsRatio }, rows: d.rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
   async function amazonContribution(start, end) {
     const params = margin.getParams();
     const empty = { scope: 'amazon', start, end, configured: false, ca: 0, units: 0, cogs: 0, fees: 0, ship_cost: 0, ads: 0, contribution: 0, contribution_pct: 0, gross_margin: 0, gross_margin_pct: 0, coverage: 0, target_pct: params.amazon_target_pct, daily: [] };
@@ -32,18 +61,9 @@ function register(app, h) {
       const n = parseInt(d.orderCount || d.unitCount || 0);
       ca += amount; orders += n; daily.push({ day: date, ca: amount, orders: n });
     });
-    // coût produit via unités par SKU (agrégat mensuel) → ratio appliqué au CA de la période
-    let units = 0, cogs = 0, unitsCosted = 0, caProducts = 0;
-    for (const mk of monthsBetween(start, end)) {
-      const prods = cache.getAmazonMonth(mk) || {};
-      for (const p of Object.values(prods)) {
-        const u = p.units || 0; units += u; caProducts += (p.ca || 0) / 1.2;
-        const c = margin.resolveCost(null, p.sku, null);
-        if (c.cost) { cogs += u * c.cost; unitsCosted += u; }
-      }
-    }
-    const coverage = units > 0 ? unitsCosted / units : 0;
-    const cogsRatio = caProducts > 0 && coverage > 0 ? (cogs / coverage) / caProducts : 0;
+    // coût produit via unités par SKU (agrégat mensuel) → ratio coût/CA des références appariées, appliqué au CA de la période
+    const det = amazonCogsDetail(start, end);
+    const { units, coverage, cogsRatio, caProducts } = det;
     const cogsPeriod = ca * cogsRatio;
     const unitsPeriod = caProducts > 0 ? units * (ca / caProducts) : units;
     // dépenses pub : MTD en cache pour le mois courant, snapshot mensuel sinon
