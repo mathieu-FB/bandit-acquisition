@@ -120,6 +120,11 @@
     $('ckTodayContrib').textContent = pct(t.contribution_pct, 0);
     $('ckTodayContrib').style.color = t.ca > 0 && t.contribution_pct < t.target_pct ? 'var(--red)' : '';
     $('ckTodayAov').textContent = t.orders ? eur(t.ca / t.orders) : '—';
+    const mktPct = t.ca > 0 ? (t.marketing || 0) / t.ca * 100 : null; const mktTarget = d.targets.ecom.ratio;
+    $('ckTodayMkt').textContent = mktPct != null ? pct(mktPct, 1) : '—';
+    $('ckTodayMkt').style.color = mktPct != null && mktTarget && mktPct > mktTarget ? 'var(--red)' : '';
+    $('ckTodayMktLbl').textContent = mktTarget ? `% marketing · obj ${pct(mktTarget, 0)}` : '% marketing';
+    $('ckTodayMkt').title = `Pub (Meta, Google, TikTok après déduction notoriété) + freelance au prorata : ${eur(t.marketing || 0)} sur ${eur(t.ca || 0)} de CA HT`;
     $('ckTodayNew').textContent = t.orders ? pct((t.new_customers || 0) / t.orders * 100, 0) : '—';
     const dayTarget = t.daily_target || 0;
     const actualPct = dayTarget ? t.ca / dayTarget : 0; const expectPct = t.share_of_day || 0;
