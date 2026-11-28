@@ -4,7 +4,7 @@ const fetch = require('node-fetch');
 const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
-const cron = require('node-cron');
+const cron = process.env.DISABLE_CRON === '1' ? { schedule: () => console.log('[Cron] désactivé (DISABLE_CRON=1)') } : require('node-cron');
 const multer = require('multer');
 const { GoogleAdsApi, fromMicros } = require('google-ads-api');
 const { sendReport } = require('./daily-report');
@@ -12,6 +12,8 @@ const cache = require('./cache');
 const metaSync = require('./meta-sync');
 const testMonitor = require('./test-monitor');
 const stockDb = require('./stock/db');
+const margin = require('./margin');
+const subscribers = require('./subscribers');
 const stockSeed = require('./stock/seed-matrice');
 const stockSync = require('./stock/sync-shopify');
 const stockCompletude = require('./stock/completude');
@@ -27,6 +29,8 @@ const PORT = process.env.PORT || 3001;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 cache.init({ dataDir: DATA_DIR });
 stockDb.init();
+margin.init();
+subscribers.init();
 
 app.set('trust proxy', true);
 app.use(express.json());
@@ -329,7 +333,7 @@ async function fetchAllShopifyOrders(start, end) {
       created_at_max: `${end}T23:59:59${endOffset}`,
       status: 'any',
       limit: '250',
-      fields: 'id,name,order_number,created_at,total_price,subtotal_price,total_discounts,total_tax,source_name,customer,financial_status,refunds,shipping_address',
+      fields: 'id,name,order_number,created_at,total_price,subtotal_price,total_discounts,total_tax,source_name,customer,financial_status,refunds,shipping_address,line_items,total_weight,shipping_lines,landing_site,referring_site,cancelled_at',
     }).toString();
 
   const token = process.env.SHOPIFY_ACCESS_TOKEN;
@@ -904,6 +908,12 @@ async function ensureCached(startStr, endStr) {
     fetchGoogleAdsData(fetchStart, fetchEnd),
     fetchTikTokAdsData(fetchStart, fetchEnd),
   ]);
+
+  // Marge : persiste commandes + lignes (coût produit, transport estimé, attribution)
+  try {
+    const mr = margin.upsertOrders(shopifyOrders || [], { toParisDate, orderNetSalesHT, orderShippingHT });
+    if (mr.upserted) console.log(`[Margin] ${mr.upserted} commandes persistées (${mr.events} événements)`);
+  } catch (e) { console.error('[Margin] upsertOrders:', e.message); }
 
   // Split Shopify orders by day
   const shopifyByDay = {};
@@ -7960,6 +7970,38 @@ app.get('/api/stock/alertes/enriched', (req, res) => {
 // ============================================================
 // START
 // ============================================================
+
+// ===== Marge / contribution : objectifs en base + routes =====
+const objectiveStores = { OBJECTIVES, AMAZON_OBJECTIVES, B2B_OBJECTIVES };
+margin.seedObjectives(objectiveStores);
+margin.applyObjectivesTo(objectiveStores);
+const marginApi = require('./margin-routes').register(app, {
+  ensureCached, deleteDailyRows: (days) => cache.deleteDailyRows(days), getNotorietyDailyDeduction, FREELANCE_MONTHLY_COST, formatDate, objectiveStores,
+});
+require('./engines-routes').register(app, {
+  ...marginApi, ensureCached, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores,
+});
+subscribers.register(app);
+// Abonnés : synchro incrémentale toutes les 2 h
+cron.schedule('17 */2 * * *', () => subscribers.sync().catch(e => console.error('[Subscribers] sync:', e.message)));
+// Coûts produit : synchro quotidienne 4h20 (+ au démarrage si jamais fait)
+cron.schedule('20 4 * * *', () => margin.syncProductCosts().catch(e => console.error('[Margin] sync coûts:', e.message)));
+if (!margin.costStats().lastSync) setTimeout(() => margin.syncProductCosts().catch(e => console.error('[Margin] sync coûts:', e.message)), 5000);
+// Premier démarrage (prod) : les jours déjà en cache n'ont pas de lignes de marge → re-téléchargement des 60 derniers jours
+if (margin.countOrders() === 0) setTimeout(async () => {
+  try {
+    const end = new Date(); const start = new Date(); start.setDate(start.getDate() - 59);
+    const days = marginApi.daysBetween(formatDate(start), formatDate(end));
+    console.log(`[Margin] Backfill initial de ${days.length} jours…`);
+    cache.deleteDailyRows(days); await ensureCached(formatDate(start), formatDate(end));
+    console.log(`[Margin] Backfill terminé : ${margin.countOrders()} commandes`);
+  } catch (e) { console.error('[Margin] backfill initial:', e.message); }
+}, 20000);
+// Flux live : rafraîchit les 2 derniers jours toutes les 3 minutes (nouvelles commandes → événements)
+cron.schedule('*/3 * * * *', async () => {
+  try { const today = formatDate(new Date()); const y = new Date(); y.setDate(y.getDate() - 1); cache.deleteDailyRows([formatDate(y), today]); await ensureCached(formatDate(y), today); margin.pruneEvents(14); }
+  catch (e) { console.error('[Margin] refresh live:', e.message); }
+});
 
 app.listen(PORT, () => {
   console.log(`Bandit Acquisition Dashboard running on http://localhost:${PORT}`);
