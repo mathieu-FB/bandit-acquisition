@@ -234,9 +234,32 @@
     else if (typeof amazonKpiDays !== 'undefined' && amazonKpiDays > 0) { const s = new Date(today); s.setDate(s.getDate() - amazonKpiDays + 1); start = fmt(s); end = fmt(today); }
     else { start = fmt(new Date(today.getFullYear(), today.getMonth(), 1)); end = fmt(today); }
     try {
+      amzRange = { start, end };
       const j = await api(`/api/contribution?start=${start}&end=${end}`);
       renderContribution(box, j.amazon, 'amazon', { title: `Contribution Amazon · ${start} → ${end}` });
+      const hint = $('amzDetailHint'); if (hint) hint.textContent = j.amazon.ca ? `coût produit retenu ${eur(j.amazon.cogs)} soit ${pct(j.amazon.cogs / j.amazon.ca * 100, 0)} du CA · couverture ${pct((j.amazon.coverage || 0) * 100, 0)} des unités` : '';
+      if ($('amazonCogsDetail') && $('amazonCogsDetail').style.display !== 'none') loadAmazonCogsDetail();
     } catch (e) { console.error('[Contribution amazon]', e); }
+  }
+
+  let amzRange = null;
+  async function loadAmazonCogsDetail() {
+    const box = $('amazonCogsDetail'); if (!box || !amzRange) return;
+    box.style.display = ''; box.innerHTML = '<p class="muted">Chargement…</p>';
+    try {
+      const d = await api(`/api/contribution/amazon/detail?start=${amzRange.start}&end=${amzRange.end}`);
+      const t = d.totals, p = d.period;
+      const flag = r => !r.cost ? '<span class="badge warn">sans coût</span>' : r.ratio_pct > 60 ? '<span class="badge err">à vérifier</span>' : '';
+      box.innerHTML = `
+        <div class="card-header"><h3>Coût produit Amazon · comment il est calculé</h3></div>
+        <ol style="margin:0 0 12px 18px;padding:0;font-size:13px;line-height:1.6">
+          <li>Pour chaque ASIN vendu sur le(s) mois ${esc(d.start.slice(0, 7))}${d.end.slice(0, 7) !== d.start.slice(0, 7) ? ' → ' + esc(d.end.slice(0, 7)) : ''} : unités et CA Amazon (TTC ÷ 1,2 = HT), coût unitaire cherché par SKU dans Shopify (puis référentiel stock).</li>
+          <li>Références appariées : <b>${num(t.units_costed)}</b> unités sur ${num(t.units)} (${pct(t.coverage * 100, 0)}), CA HT ${eur(t.ca_matched)}, coût ${eur(t.cogs_matched)} → <b>ratio coût / CA = ${pct(t.cogs_ratio * 100, 1)}</b>.</li>
+          <li>Ce ratio est appliqué au CA HT de la période (${eur(p.ca)}, API ventes Amazon) → coût produit retenu <b>${eur(p.cogs)}</b>. Les références sans coût sont donc supposées avoir le même ratio que les appariées.</li>
+        </ol>
+        <table class="ui-table"><thead><tr><th>ASIN</th><th>SKU Amazon</th><th>Produit</th><th class="num">Unités</th><th class="num">CA HT</th><th class="num">Coût unit.</th><th>Appariement</th><th class="num">Coût total</th><th class="num">Coût / CA</th><th></th></tr></thead>
+        <tbody>${d.rows.map(r => `<tr><td><code>${esc(r.asin)}</code></td><td><code>${esc(r.sku || '—')}</code></td><td>${esc(r.name.slice(0, 60))}</td><td class="num">${num(r.units)}</td><td class="num">${eur(r.ca_ht)}</td><td class="num">${r.cost != null ? r.cost.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €' : '—'}</td><td class="muted">${esc(r.match === 'none' ? 'aucun' : r.match)}${r.source ? ' · ' + esc(r.source) : ''}</td><td class="num">${eur(r.cogs)}</td><td class="num">${r.ratio_pct != null ? pct(r.ratio_pct, 0) : '—'}</td><td>${flag(r)}</td></tr>`).join('')}</tbody></table>`;
+    } catch (e) { box.innerHTML = `<p class="ck-error">${esc(e.message)}</p>`; }
   }
 
   async function loadB2BContribution() {
@@ -381,6 +404,7 @@
     const save = $('paramsSave'); if (save) save.addEventListener('click', saveParams);
     const sync = $('paramsSyncCosts'); if (sync) sync.addEventListener('click', syncCosts);
     document.querySelectorAll('.params-tabs .btn').forEach(b => b.addEventListener('click', () => { document.querySelectorAll('.params-tabs .btn').forEach(x => x.classList.remove('active')); b.classList.add('active'); document.querySelectorAll('.params-pane').forEach(p => p.classList.toggle('active', p.id === b.dataset.pane)); }));
+    const ad = $('amzDetailBtn'); if (ad) ad.addEventListener('click', () => { const b = $('amazonCogsDetail'); if (b.style.display !== 'none') { b.style.display = 'none'; return; } loadAmazonCogsDetail(); });
     const sr = $('subsRefresh'); if (sr) sr.addEventListener('click', () => loadSubscribers('refresh'));
     const sf = $('subsFull'); if (sf) sf.addEventListener('click', () => loadSubscribers('full'));
     // clic sur une alerte avec ancre interne : navigation par onglets

@@ -393,6 +393,22 @@ function resolveCost(variantId, sku, productId) {
   const t = productId ? st.typeByProduct.get(String(productId)) : null;
   return { cost: null, source: null, type: t ? t.product_type : null };
 }
+// Résolution tolérante pour les SKU Amazon : exact, puis normalisé (majuscules, sans séparateurs, sans suffixe FBA/AMZ)
+let skuIndex = null, skuIndexAt = 0;
+function normSku(sku) { return String(sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(FBA|AMZ|AMAZON)$/,''); }
+function resolveCostLoose(sku) {
+  if (!sku) return { cost: null, source: null, match: 'none' };
+  const exact = resolveCost(null, sku, null);
+  if (exact.cost) return { ...exact, match: 'exact' };
+  if (!skuIndex || Date.now() - skuIndexAt > 3600000) {
+    skuIndex = new Map();
+    for (const r of db.prepare(`SELECT sku, unit_cost, source, product_type FROM margin_product_costs WHERE unit_cost > 0 AND sku IS NOT NULL AND sku != '' ORDER BY updated_at`).all()) skuIndex.set(normSku(r.sku), r);
+    skuIndexAt = Date.now();
+  }
+  const r = skuIndex.get(normSku(sku));
+  if (r) return { cost: r.unit_cost, source: r.source, type: r.product_type, match: 'normalisé (' + r.sku + ')' };
+  return { cost: null, source: null, match: 'none' };
+}
 function recomputeOrderTotals() {
   db.prepare(`UPDATE margin_orders SET cogs = COALESCE((SELECT SUM((qty - qty_refunded) * unit_cost) FROM margin_order_lines l WHERE l.order_id = margin_orders.order_id AND unit_cost IS NOT NULL), 0),
     units_costed = COALESCE((SELECT SUM(qty - qty_refunded) FROM margin_order_lines l WHERE l.order_id = margin_orders.order_id AND unit_cost IS NOT NULL), 0)`).run();
@@ -526,6 +542,6 @@ function pruneEvents(days = 14) { return st.pruneEvents.run(Date.now() - days * 
 module.exports = {
   init, PARAM_DEFAULTS, PARAM_LABELS, getParams, setParams,
   seedObjectives, getObjectives, setObjectives, applyObjectivesTo,
-  estimateShipping, syncProductCosts, costStats, countOrders, resolveCost, upsertOrders, recomputeOrderTotals,
+  estimateShipping, syncProductCosts, costStats, countOrders, resolveCostLoose, resolveCost, upsertOrders, recomputeOrderTotals,
   summary, productBreakdown, recentOrders, addEvent, events, pruneEvents, TARIFFS,
 };
