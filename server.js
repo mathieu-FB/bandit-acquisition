@@ -7986,7 +7986,7 @@ subscribers.register(app);
 cron.schedule('17 */2 * * *', () => subscribers.sync().catch(e => console.error('[Subscribers] sync:', e.message)));
 // Coûts produit : synchro quotidienne 4h20 (+ au démarrage si jamais fait)
 cron.schedule('20 4 * * *', () => margin.syncProductCosts().catch(e => console.error('[Margin] sync coûts:', e.message)));
-if (!margin.costStats().lastSync) setTimeout(() => margin.syncProductCosts().catch(e => console.error('[Margin] sync coûts:', e.message)), 5000);
+if (!margin.costStats().lastSync || !margin.costStats().images) setTimeout(() => margin.syncProductCosts().catch(e => console.error('[Margin] sync coûts:', e.message)), 5000);
 // Premier démarrage (prod) : les jours déjà en cache n'ont pas de lignes de marge → re-téléchargement des 60 derniers jours
 if (margin.countOrders() === 0) setTimeout(async () => {
   try {

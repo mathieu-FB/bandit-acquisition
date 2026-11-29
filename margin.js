@@ -134,14 +134,17 @@ const PARAM_LABELS = {
 function init() {
   db = cache.getDb();
   db.exec(SCHEMA);
+  try { db.exec(`ALTER TABLE margin_product_costs ADD COLUMN image_url TEXT`); } catch (e) { /* colonne déjà présente */ }
   st = {
     getParam: db.prepare(`SELECT value FROM margin_params WHERE key = ?`),
     setParam: db.prepare(`INSERT INTO margin_params(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`),
     allParams: db.prepare(`SELECT key, value FROM margin_params`),
-    upsertCost: db.prepare(`INSERT INTO margin_product_costs(variant_id, product_id, sku, product_type, product_title, variant_title, unit_cost, source, updated_at)
-      VALUES (@variant_id, @product_id, @sku, @product_type, @product_title, @variant_title, @unit_cost, @source, @updated_at)
+    upsertCost: db.prepare(`INSERT INTO margin_product_costs(variant_id, product_id, sku, product_type, product_title, variant_title, unit_cost, source, updated_at, image_url)
+      VALUES (@variant_id, @product_id, @sku, @product_type, @product_title, @variant_title, @unit_cost, @source, @updated_at, @image_url)
       ON CONFLICT(variant_id) DO UPDATE SET product_id = excluded.product_id, sku = excluded.sku, product_type = excluded.product_type, product_title = excluded.product_title,
-        variant_title = excluded.variant_title, unit_cost = excluded.unit_cost, source = excluded.source, updated_at = excluded.updated_at`),
+        variant_title = excluded.variant_title, unit_cost = excluded.unit_cost, source = excluded.source, updated_at = excluded.updated_at, image_url = excluded.image_url`),
+    imageByProduct: db.prepare(`SELECT image_url FROM margin_product_costs WHERE product_id = ? AND image_url IS NOT NULL LIMIT 1`),
+    imageCount: db.prepare(`SELECT COUNT(*) AS n FROM margin_product_costs WHERE image_url IS NOT NULL`),
     costByVariant: db.prepare(`SELECT unit_cost, source, product_type, sku FROM margin_product_costs WHERE variant_id = ?`),
     costBySku: db.prepare(`SELECT unit_cost, source, product_type FROM margin_product_costs WHERE sku = ? AND unit_cost > 0 ORDER BY updated_at DESC LIMIT 1`),
     typeByProduct: db.prepare(`SELECT product_type FROM margin_product_costs WHERE product_id = ? AND product_type IS NOT NULL LIMIT 1`),
@@ -334,7 +337,7 @@ async function syncProductCosts() {
   const rows = [];
   for (let i = 0; i < 60; i++) {
     const q = `{ productVariants(first: 250${cursor ? `, after: "${cursor}"` : ''}) { pageInfo { hasNextPage endCursor }
-      nodes { id sku title product { id title productType } inventoryItem { unitCost { amount } } } } }`;
+      nodes { id sku title image { url(transform: {maxWidth: 480}) } product { id title productType featuredImage { url(transform: {maxWidth: 480}) } } inventoryItem { unitCost { amount } } } } }`;
     const res = await fetch(url, { method: 'POST', headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ query: q }) });
     if (!res.ok) return { error: `Shopify GraphQL ${res.status}` };
     const j = await res.json();
@@ -348,6 +351,7 @@ async function syncProductCosts() {
         variant_id: String(v.id).split('/').pop(), product_id: String(v.product.id).split('/').pop(), sku: v.sku || null,
         product_type: v.product.productType || null, product_title: v.product.title || null, variant_title: v.title || null,
         unit_cost: cost && cost > 0 ? cost : null, source: cost && cost > 0 ? 'shopify' : null, updated_at: now,
+        image_url: (v.image && v.image.url) || (v.product.featuredImage && v.product.featuredImage.url) || null,
       });
     }
     if (!d.pageInfo.hasNextPage) break;
@@ -378,7 +382,7 @@ async function syncProductCosts() {
 function countOrders() { return db.prepare('SELECT COUNT(*) AS n FROM margin_orders').get().n; }
 function costStats() {
   const s = st.costStats.get();
-  return { variants: s.n || 0, withCost: s.with_cost || 0, lastSync: s.last || null };
+  return { variants: s.n || 0, withCost: s.with_cost || 0, lastSync: s.last || null, images: st.imageCount.get().n || 0 };
 }
 function resolveCost(variantId, sku, productId) {
   if (variantId) {
@@ -509,7 +513,7 @@ function summary(start, end) {
 }
 function productBreakdown(start, end, limit = 12) {
   const types = st.byType.all(start, end).map(r => ({ ...r, margin: r.ca - r.cogs, margin_pct: r.ca > 0 ? (r.ca - r.cogs) / r.ca * 100 : 0, coverage: r.units > 0 ? r.units_costed / r.units : 0 }));
-  const products = st.byProduct.all(start, end, limit).map(r => ({ ...r, margin: r.ca - r.cogs, margin_pct: r.ca > 0 ? (r.ca - r.cogs) / r.ca * 100 : 0, coverage: r.units > 0 ? r.units_costed / r.units : 0 }));
+  const products = st.byProduct.all(start, end, limit).map(r => { const img = r.product_id ? st.imageByProduct.get(String(r.product_id)) : null; return { ...r, image: img ? img.image_url : null, margin: r.ca - r.cogs, margin_pct: r.ca > 0 ? (r.ca - r.cogs) / r.ca * 100 : 0, coverage: r.units > 0 ? r.units_costed / r.units : 0 }; });
   const skus = st.bySku.all(start, end, 200).map(r => ({ ...r, margin: r.ca - r.cogs, margin_pct: r.ca > 0 ? (r.ca - r.cogs) / r.ca * 100 : 0 }));
   // semaines (lundi) × type
   const weekly = {};
