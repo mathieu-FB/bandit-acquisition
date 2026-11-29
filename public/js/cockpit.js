@@ -83,11 +83,10 @@
     } finally { ckLoading = false; ckLoadingState(false); }
   }
 
-  function ringSet(actualPct, expectedPct) {
+  function ringSet(actualPct) {
     const C = 2 * Math.PI * 84;
-    const a = $('ckRingActual'), e = $('ckRingExpect');
-    if (a) { a.setAttribute('stroke-dasharray', C); a.setAttribute('stroke-dashoffset', C * (1 - Math.max(0, Math.min(1, actualPct)))); }
-    if (e) { e.setAttribute('stroke-dasharray', C); e.setAttribute('stroke-dashoffset', C * (1 - Math.max(0, Math.min(1, expectedPct)))); }
+    const a = $('ckRingActual');
+    if (a) { a.setAttribute('stroke-dasharray', C); a.setAttribute('stroke-dashoffset', C * (1 - Math.max(0, Math.min(1, actualPct)))); a.classList.toggle('over', actualPct >= 1); }
   }
 
   function engineCard(id, label, mtd, todayC, target, period, streakHtml) {
@@ -128,12 +127,12 @@
     $('ckTodayNew').textContent = t.orders ? pct((t.new_customers || 0) / t.orders * 100, 0) : '—';
     const dayTarget = t.daily_target || 0;
     const actualPct = dayTarget ? t.ca / dayTarget : 0; const expectPct = t.share_of_day || 0;
-    ringSet(actualPct, expectPct);
+    ringSet(actualPct);
     $('ckRingPct').textContent = dayTarget ? Math.round(actualPct * 100) + ' %' : '—';
     const paceTag = $('ckPaceTag');
     if (t.pace != null && dayTarget) { paceTag.textContent = `rythme ×${t.pace.toFixed(2)}`; paceTag.className = 'pace-tag ' + (t.pace >= 1 ? 'good' : t.pace < 0.8 ? 'bad' : ''); paceTag.style.display = ''; }
     else { paceTag.style.display = 'none'; }
-    $('ckRingHint').textContent = dayTarget ? `attendu à cette heure ${eurK(t.expected_now || 0)} · objectif du jour ${eurK(dayTarget)}` : 'Objectif mensuel non défini';
+    $('ckRingHint').textContent = dayTarget ? `de l'objectif du jour (${eurK(dayTarget)}) · attendu à cette heure ${eurK(t.expected_now || 0)}` : 'Objectif mensuel non défini';
     const y = d.yesterday.ecom;
     const delta = y.ca > 0 ? (t.ca / y.ca - 1) * 100 : null;
     $('ckHeroFoot').innerHTML = `Hier, journée complète : <b>${eur(y.ca)}</b>${delta != null ? ` · aujourd'hui <b class="${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '+' : ''}${delta.toFixed(0)} %</b> par rapport à hier` : ''}${d.streakLen ? ` · <b>${d.streakLen} jour${d.streakLen > 1 ? 's' : ''}</b> d'affilée au-dessus de l'objectif` : ''}`;
@@ -164,7 +163,7 @@
     $('ckTotalLine').innerHTML = `Mois en cours, tous moteurs : CA <b>${eur(tot.ca)}</b> · contribution <b>${eur(tot.contribution)}</b> (${pct(tot.contribution_pct, 1)}) · trimestre ${esc(d.quarter.label)} : CA <b>${eur(d.qtd.total.ca)}</b>${d.targets.ecom.caQ ? ` sur ${eurK((d.targets.ecom.caQ || 0) + (d.targets.amazon.caQ || 0) + (d.targets.b2b.caQ || 0))} visés` : ''}`;
     // podium
     const pod = d.products.podium || [];
-    $('ckPodium').innerHTML = pod.length ? pod.map((p, i) => `<div class="ck-podium-item p${i + 1}"><div class="ck-podium-rank"><i>${i + 1}</i>${i === 0 ? 'Meilleure marge du mois' : i === 1 ? 'Deuxième' : 'Troisième'}</div><div class="ck-podium-name">${esc(p.title)}</div><div class="ck-podium-val">${eurK(p.margin)}</div><div class="ck-podium-sub">${pct(p.margin_pct, 0)} de marge · ${num(p.units)} unités · CA ${eurK(p.ca)}</div></div>`).join('') : '<p class="muted">Pas encore de ventes ce mois-ci.</p>';
+    $('ckPodium').innerHTML = pod.length ? pod.map((p, i) => `<div class="ck-podium-item p${i + 1}"><div class="ck-podium-rank"><i>${i + 1}</i>${i === 0 ? 'Meilleure marge du mois' : i === 1 ? 'Deuxième' : 'Troisième'}</div><div class="ck-podium-name">${esc(p.title)}</div><div class="ck-podium-val">${eurK(p.margin)}</div><div class="ck-podium-sub">${pct(p.margin_pct, 0)} de marge · ${num(p.units)} unités · CA ${eurK(p.ca)}</div>${p.image ? `<div class="ck-podium-img"><img src="${esc(p.image)}" alt="" loading="lazy"></div>` : ''}</div>`).join('') : '<p class="muted">Pas encore de ventes ce mois-ci.</p>';
     // mouvements
     const mv = (d.products.moves || []).filter(m => m.delta_pct != null && m.type && m.type !== 'Non défini').sort((a, b) => Math.abs(b.delta_pct) - Math.abs(a.delta_pct)).slice(0, 7);
     $('ckMoves').innerHTML = mv.length ? mv.map(m => `<li><span class="name">${esc(m.type)}</span><span class="amt">${eurK(m.this_week)} <small>vs ${eurK(m.last_week)}</small></span><span class="ck-delta ${m.delta_pct > 3 ? 'up' : m.delta_pct < -3 ? 'down' : 'flat'}">${m.delta_pct > 0 ? '+' : ''}${m.delta_pct.toFixed(0)} %</span></li>`).join('') : '<li class="muted">Semaine en cours vs semaine précédente : pas encore assez de données.</li>';
@@ -175,10 +174,15 @@
     // bande de chaleur 30 jours
     const max = Math.max(1, ...last.map(x => x.ca));
     $('ckHeat').innerHTML = last.map(x => { const r = dayTarget ? x.ca / dayTarget : x.ca / max; const l = r >= 1.5 ? 5 : r >= 1.15 ? 4 : r >= 0.9 ? 3 : r >= 0.6 ? 2 : r > 0 ? 1 : 0; return `<i data-l="${l}" data-tip="${new Date(x.day + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' })} · ${eur(x.ca)} · contribution ${pct(x.ca ? x.contribution / x.ca * 100 : 0, 0)}"></i>`; }).join('');
-    $('ckHeatLegend').innerHTML = `<span>${last.length ? last[0].day.slice(5) : ''}</span><span>${dayTarget ? 'échelle : % de l\'objectif journalier' : 'échelle : CA relatif'}</span><span>hier</span>`;
+    const scale = dayTarget ? [[1, '< 60 %'], [2, '60 à 90 %'], [3, '90 à 115 %'], [4, '115 à 150 %'], [5, '> 150 %']] : [[1, 'faible'], [3, 'moyen'], [5, 'fort']];
+    $('ckHeatLegend').innerHTML = `<span>${last.length ? 'du ' + new Date(last[0].day + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + ' à hier' : ''}</span><span class="ck-heat-scale">${dayTarget ? 'CA du jour en % de l\'objectif journalier (' + eurK(dayTarget) + ') : ' : 'CA relatif : '}${scale.map(([l, lab]) => `<i data-l="${l}"></i>${lab}`).join('')}</span>`;
     // abonnés (snapshot existant du reporting)
     const s = d.subscribers;
-    $('ckSubs').innerHTML = s ? `<div class="ck-mini-kpis"><div><b>${num(s.activeSubscriptions || s.active || 0)}</b><span>abonnés actifs</span></div><div><b>${num(s.newLast30d || 0)}</b><span>nouveaux 30 j</span></div></div><p class="muted" style="margin:0">Détail, MRR et cohortes dans l'onglet Abonnés.</p>` : `<p class="muted" style="margin:0">Snapshot Recharge indisponible. Voir l'onglet Abonnés.</p>`;
+    const cats = s && s.byCategory ? Object.entries(s.byCategory).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]) : [];
+    const catMax = Math.max(1, ...cats.map(c => c[1])); const catTot = cats.reduce((a, c) => a + c[1], 0) || 1;
+    $('ckSubs').innerHTML = s ? `<div class="ck-mini-kpis"><div><b>${num(s.activeSubscriptions || s.active || 0)}</b><span>abonnés actifs</span></div><div><b>${num(s.newLast30d || 0)}</b><span>nouveaux 30 j</span></div></div>
+      ${cats.length ? `<ul class="ck-cats">${cats.map(([name, v]) => `<li><span class="name">${esc(name)}</span><div class="ck-cat-bar"><i style="width:${v / catMax * 100}%"></i></div><b>${num(v)}</b><small>${Math.round(v / catTot * 100)} %</small></li>`).join('')}</ul>` : ''}
+      <button class="btn btn-ghost btn-sm" data-goto-tab="abonnes" style="align-self:flex-start">Ouvrir l'onglet Abonnés</button>` : `<p class="muted" style="margin:0">Snapshot Recharge indisponible pour le moment.</p><button class="btn btn-ghost btn-sm" data-goto-tab="abonnes" style="align-self:flex-start;margin-top:8px">Ouvrir l'onglet Abonnés</button>`;
     // couverture coût produit
     const cov = d.mtd.ecom.coverage || 0; const cs = d.costs || {};
     $('ckCosts').innerHTML = `<div class="ck-mini-kpis"><div><b>${Math.round(cov * 100)} %</b><span>unités vendues avec coût connu</span></div><div><b>${num(cs.withCost || 0)}</b><span>variantes avec coût / ${num(cs.variants || 0)}</span></div></div><div class="ck-coverage"><i style="width:${Math.round(cov * 100)}%"></i></div>${(d.products.missingCost || []).length ? `<ul class="ck-missing">${d.products.missingCost.slice(0, 5).map(m => `<li><span><code>${esc(m.sku || '—')}</code> ${esc((m.title || '').slice(0, 38))}</span><b>${num(m.units)} u.</b></li>`).join('')}</ul>` : ''}`;
@@ -422,6 +426,7 @@
     const ad = $('amzDetailBtn'); if (ad) ad.addEventListener('click', () => { const b = $('amazonCogsDetail'); if (b.style.display !== 'none') { b.style.display = 'none'; return; } loadAmazonCogsDetail(); });
     const sr = $('subsRefresh'); if (sr) sr.addEventListener('click', () => loadSubscribers('refresh'));
     const sf = $('subsFull'); if (sf) sf.addEventListener('click', () => loadSubscribers('full'));
+    document.addEventListener('click', e => { const b = e.target.closest('[data-goto-tab]'); if (b && typeof switchTab === 'function') switchTab(b.dataset.gotoTab); });
     // clic sur une alerte avec ancre interne : navigation par onglets
     document.addEventListener('click', e => {
       const a = e.target.closest('.ck-alert a[href^="#"]'); if (!a) return;
