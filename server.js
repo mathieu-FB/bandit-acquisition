@@ -2956,56 +2956,124 @@ async function fetchOneAdReport(token, profileId, adProduct, reportTypeId, start
   return spend;
 }
 
-// Dépenses pub Amazon par mois et par type (SP / SB / SD), persistées : un rapport en échec
-// conserve la dernière valeur connue au lieu de remettre le type à zéro.
+// Dépenses pub Amazon par mois et par type (SP / SB / SD), persistées.
+// Les rapports Amazon peuvent mettre très longtemps (parfois plus d'une heure) : on ne bloque plus en attendant.
+// 1) on demande les rapports et on mémorise leurs identifiants ; 2) un cron relève leur statut toutes les 2 minutes ;
+// 3) un rapport terminé met à jour le montant de son type ; un rapport en échec conserve la dernière valeur connue.
 const AMAZON_AD_TYPES = [['SP', 'SPONSORED_PRODUCTS', 'spCampaigns'], ['SB', 'SPONSORED_BRANDS', 'sbCampaigns'], ['SD', 'SPONSORED_DISPLAY', 'sdCampaigns']];
 let amazonAdStmts = null;
 function amazonAdStore() {
   if (amazonAdStmts) return amazonAdStmts;
   const db = cache.getDb();
-  db.exec(`CREATE TABLE IF NOT EXISTS amazon_ad_spend_types (month TEXT NOT NULL, type TEXT NOT NULL, spend REAL NOT NULL, period_end TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (month, type))`);
+  db.exec(`CREATE TABLE IF NOT EXISTS amazon_ad_spend_types (month TEXT NOT NULL, type TEXT NOT NULL, spend REAL NOT NULL, period_end TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (month, type));
+    CREATE TABLE IF NOT EXISTS amazon_ad_reports (report_id TEXT PRIMARY KEY, month TEXT NOT NULL, type TEXT NOT NULL, period_start TEXT, period_end TEXT, status TEXT NOT NULL, requested_at INTEGER NOT NULL, checked_at INTEGER, completed_at INTEGER, spend REAL, error TEXT)`);
   amazonAdStmts = {
     set: db.prepare(`INSERT INTO amazon_ad_spend_types(month, type, spend, period_end, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(month, type) DO UPDATE SET spend = excluded.spend, period_end = excluded.period_end, updated_at = excluded.updated_at`),
     month: db.prepare(`SELECT type, spend, period_end, updated_at FROM amazon_ad_spend_types WHERE month = ?`),
+    addReport: db.prepare(`INSERT OR IGNORE INTO amazon_ad_reports(report_id, month, type, period_start, period_end, status, requested_at) VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`),
+    pending: db.prepare(`SELECT * FROM amazon_ad_reports WHERE status IN ('PENDING','PROCESSING') ORDER BY requested_at`),
+    pendingFor: db.prepare(`SELECT COUNT(*) AS n FROM amazon_ad_reports WHERE month = ? AND type = ? AND status IN ('PENDING','PROCESSING') AND requested_at > ?`),
+    setStatus: db.prepare(`UPDATE amazon_ad_reports SET status = ?, checked_at = ?, completed_at = COALESCE(?, completed_at), spend = COALESCE(?, spend), error = ? WHERE report_id = ?`),
+    recent: db.prepare(`SELECT * FROM amazon_ad_reports WHERE month = ? ORDER BY requested_at DESC LIMIT 12`),
   };
   return amazonAdStmts;
 }
+function amazonAdsHeaders(token, profileId) {
+  return { 'Amazon-Advertising-API-ClientId': process.env.AMAZON_ADS_CLIENT_ID, 'Amazon-Advertising-API-Scope': profileId, Authorization: `Bearer ${token}` };
+}
 function getAmazonAdSpendMonth(monthKey) {
-  const rows = amazonAdStore().month.all(monthKey);
+  const st = amazonAdStore();
+  const rows = st.month.all(monthKey);
   const byType = {}; let total = 0, asOf = null, periodEnd = null;
   for (const r of rows) { byType[r.type] = { spend: r.spend, period_end: r.period_end, updated_at: r.updated_at }; total += r.spend; asOf = asOf == null ? r.updated_at : Math.min(asOf, r.updated_at); periodEnd = periodEnd == null ? r.period_end : (r.period_end < periodEnd ? r.period_end : periodEnd); }
-  return { month: monthKey, total, byType, as_of: asOf, period_end: periodEnd, complete: AMAZON_AD_TYPES.every(([k]) => byType[k]) };
+  const pending = st.pending.all().filter(r => r.month === monthKey).map(r => ({ type: r.type, status: r.status, requested_at: r.requested_at, period_end: r.period_end }));
+  return { month: monthKey, total, byType, as_of: asOf, period_end: periodEnd, complete: AMAZON_AD_TYPES.every(([k]) => byType[k]), pending };
 }
-async function refreshAmazonAdSpendMonth(monthKey) {
-  const token = await getAmazonAdsAccessToken();
-  const profileId = process.env.AMAZON_ADS_PROFILE_ID;
-  if (!token || !profileId) { console.error('[Amazon Ads] Missing token or profileId'); return null; }
+function amazonAdMonthRange(monthKey) {
   const [y, m] = monthKey.split('-').map(Number);
   const start = `${monthKey}-01`;
   const lastDay = formatDate(new Date(y, m, 0));
   const yesterday = formatDate(new Date(Date.now() - 86400000));
-  const end = lastDay < yesterday ? lastDay : yesterday;
-  if (end < start) return getAmazonAdSpendMonth(monthKey);
-  console.log(`[Amazon Ads] Rapports SP + SB + SD ${start} → ${end} (séquentiel)`);
-  const st = amazonAdStore();
-  for (const [key, adProduct, reportTypeId] of AMAZON_AD_TYPES) {
-    const spend = await fetchOneAdReport(token, profileId, adProduct, reportTypeId, start, end);
-    if (spend === null) { console.warn(`[Amazon Ads] ${key} : rapport en échec, dernière valeur conservée`); continue; }
-    st.set.run(monthKey, key, spend, end, Date.now());
-  }
-  const res = getAmazonAdSpendMonth(monthKey);
-  const cur = formatDate(new Date()).slice(0, 7);
-  if (monthKey === cur) cache.setAmazonAdSpend(res.total);
-  console.log(`[Amazon Ads] ${monthKey} total ${res.total.toFixed(2)}€ (${AMAZON_AD_TYPES.map(([k]) => `${k}: ${res.byType[k] ? res.byType[k].spend.toFixed(2) : 'n/a'}`).join(', ')})${res.complete ? '' : ' — INCOMPLET'}`);
-  return res;
+  return { start, end: lastDay < yesterday ? lastDay : yesterday };
 }
-
-// Background: refresh current month (shared promise so callers can await an in-progress refresh)
-async function refreshAmazonAdSpend() {
+// Demande les 3 rapports d'un mois (sans attendre). Un rapport déjà en attente depuis moins de 3 h n'est pas redemandé.
+async function requestAmazonAdReports(monthKey, { force } = {}) {
+  const token = await getAmazonAdsAccessToken();
+  const profileId = process.env.AMAZON_ADS_PROFILE_ID;
+  if (!token || !profileId) { console.error('[Amazon Ads] Missing token or profileId'); return []; }
+  const { start, end } = amazonAdMonthRange(monthKey);
+  if (end < start) return [];
+  const st = amazonAdStore(); const out = [];
+  for (const [key, adProduct, reportTypeId] of AMAZON_AD_TYPES) {
+    if (!force && st.pendingFor.get(monthKey, key, Date.now() - 3 * 3600000).n > 0) { out.push({ type: key, status: 'already_pending' }); continue; }
+    const cur = getAmazonAdSpendMonth(monthKey).byType[key];
+    if (!force && cur && cur.period_end === end && Date.now() - cur.updated_at < 90 * 60000) { out.push({ type: key, status: 'fresh' }); continue; }
+    let reportId = null;
+    for (let retry = 0; retry < 3 && !reportId; retry++) {
+      const res = await fetch('https://advertising-api-eu.amazon.com/reporting/reports', {
+        method: 'POST', headers: { ...amazonAdsHeaders(token, profileId), 'Content-Type': 'application/vnd.createasyncreportrequest.v3+json' },
+        body: JSON.stringify({ startDate: start, endDate: end, configuration: { adProduct, groupBy: ['campaign'], columns: [adProduct === 'SPONSORED_PRODUCTS' ? 'spend' : 'cost'], reportTypeId, timeUnit: 'SUMMARY', format: 'GZIP_JSON' } }),
+      });
+      if (res.ok) { reportId = (await res.json()).reportId; break; }
+      const body = await res.text();
+      if (res.status === 425) { const m = body.match(/duplicate of\s*:\s*([a-f0-9-]+)/i); if (m) { reportId = m[1]; break; } console.error(`[Amazon Ads] ${key} 425 sans identifiant:`, body.slice(0, 200)); break; }
+      if (res.status === 429) { await new Promise(r => setTimeout(r, 15000 * (retry + 1))); continue; }
+      console.error(`[Amazon Ads] ${key} demande refusée:`, res.status, body.slice(0, 200)); break;
+    }
+    if (reportId) { st.addReport.run(reportId, monthKey, key, start, end, Date.now()); out.push({ type: key, status: 'requested', report_id: reportId }); console.log(`[Amazon Ads] ${key} ${start} → ${end} : rapport ${reportId} demandé`); }
+    else out.push({ type: key, status: 'request_failed' });
+  }
+  return out;
+}
+let amazonAdPolling = false;
+// Relève les rapports en attente ; appelé par cron toutes les 2 minutes
+async function pollAmazonAdReports() {
+  if (amazonAdPolling || !isAmazonAdsConfigured()) return;
+  amazonAdPolling = true;
+  try {
+    const st = amazonAdStore();
+    const pending = st.pending.all();
+    if (!pending.length) return;
+    const token = await getAmazonAdsAccessToken();
+    const profileId = process.env.AMAZON_ADS_PROFILE_ID;
+    if (!token || !profileId) return;
+    const headers = amazonAdsHeaders(token, profileId);
+    for (const r of pending) {
+      const now = Date.now();
+      if (now - r.requested_at > 24 * 3600000) { st.setStatus.run('EXPIRED', now, null, null, 'plus de 24 h', r.report_id); continue; }
+      const res = await fetch(`https://advertising-api-eu.amazon.com/reporting/reports/${r.report_id}`, { headers });
+      if (res.status === 429) { console.log('[Amazon Ads] relevé limité (429), nouvel essai au prochain cycle'); break; }
+      if (!res.ok) { st.setStatus.run(r.status, now, null, null, `HTTP ${res.status}`, r.report_id); continue; }
+      const d = await res.json();
+      if (d.status === 'COMPLETED') {
+        let spend = null;
+        try {
+          const dl = await fetch(d.url); const buf = await dl.buffer();
+          let json; try { json = JSON.parse(zlib.gunzipSync(buf).toString()); } catch { json = JSON.parse(buf.toString()); }
+          spend = (Array.isArray(json) ? json : []).reduce((a, row) => a + parseFloat(row.spend || row.cost || 0), 0);
+        } catch (e) { st.setStatus.run('FAILED', now, now, null, 'téléchargement : ' + e.message, r.report_id); continue; }
+        st.setStatus.run('DONE', now, now, spend, null, r.report_id);
+        st.set.run(r.month, r.type, spend, r.period_end, now);
+        const m = getAmazonAdSpendMonth(r.month);
+        if (r.month === formatDate(new Date()).slice(0, 7)) cache.setAmazonAdSpend(m.total);
+        console.log(`[Amazon Ads] ${r.type} ${r.month} : ${spend.toFixed(2)}€ (rapport ${r.report_id}) → total ${m.total.toFixed(2)}€${m.complete ? '' : ' (incomplet)'}`);
+      } else if (d.status === 'FAILURE') {
+        st.setStatus.run('FAILED', now, now, null, d.failureReason || 'FAILURE', r.report_id);
+        console.error(`[Amazon Ads] ${r.type} ${r.month} : rapport ${r.report_id} en échec (${d.failureReason || '?'}), dernière valeur conservée`);
+      } else {
+        st.setStatus.run(d.status === 'PROCESSING' ? 'PROCESSING' : 'PENDING', now, null, null, null, r.report_id);
+      }
+    }
+  } catch (e) { console.error('[Amazon Ads] relevé:', e.message); }
+  finally { amazonAdPolling = false; }
+}
+async function refreshAmazonAdSpendMonth(monthKey, opts) { await requestAmazonAdReports(monthKey, opts); return getAmazonAdSpendMonth(monthKey); }
+// Mois courant : demande les rapports manquants ou périmés (non bloquant)
+async function refreshAmazonAdSpend(opts) {
   if (amazonAdSpendFetching) return amazonAdSpendPromise;
   amazonAdSpendFetching = true;
   amazonAdSpendPromise = (async () => {
-    try { return await refreshAmazonAdSpendMonth(formatDate(new Date()).slice(0, 7)); }
+    try { return await refreshAmazonAdSpendMonth(formatDate(new Date()).slice(0, 7), opts); }
     catch (err) { console.error('[Amazon Ads] Refresh error:', err.message); return null; }
     finally { amazonAdSpendFetching = false; amazonAdSpendPromise = null; }
   })();
@@ -4869,13 +4937,20 @@ app.get('/api/amazon/health', async (req, res) => {
   res.json(report);
 });
 
-// Force refresh ad spend — waits for completion and returns result (?month=YYYY-MM for a past month)
+// Demande les rapports pub (non bloquant) et renvoie l'état ; ?month=YYYY-MM pour un mois passé, ?force=1 pour redemander
 app.get('/api/amazon/force-refresh-ads', async (req, res) => {
   try {
     const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : formatDate(new Date()).slice(0, 7);
-    if (amazonAdSpendFetching && !req.query.force) return res.json({ status: 'already_fetching', hint: 'Add ?force=1 to override' });
-    const r = month === formatDate(new Date()).slice(0, 7) ? await refreshAmazonAdSpend() : await refreshAmazonAdSpendMonth(month);
-    res.json({ status: 'ok', ...(r || {}) });
+    const requested = await requestAmazonAdReports(month, { force: req.query.force === '1' });
+    res.json({ status: 'ok', requested, ...getAmazonAdSpendMonth(month) });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+// État des rapports pub d'un mois (?month=YYYY-MM) + relevé immédiat avec ?poll=1
+app.get('/api/amazon/ads-reports', async (req, res) => {
+  try {
+    const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : formatDate(new Date()).slice(0, 7);
+    if (req.query.poll === '1') await pollAmazonAdReports();
+    res.json({ ...getAmazonAdSpendMonth(month), reports: amazonAdStore().recent.all(month) });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -7998,7 +8073,8 @@ if (margin.countOrders() === 0) setTimeout(async () => {
     console.log(`[Margin] Backfill terminé : ${margin.countOrders()} commandes`);
   } catch (e) { console.error('[Margin] backfill initial:', e.message); }
 }, 20000);
-// Pub Amazon : mois courant toutes les 2 h, clôture du mois précédent le 2 et le 5
+// Pub Amazon : relevé des rapports en attente toutes les 2 min, demande pour le mois courant toutes les 2 h, clôture du mois précédent le 2 et le 5
+cron.schedule('*/2 * * * *', () => pollAmazonAdReports());
 cron.schedule('40 */2 * * *', () => { if (isAmazonAdsConfigured()) refreshAmazonAdSpend(); });
 cron.schedule('50 5 2,5 * *', () => { if (!isAmazonAdsConfigured()) return; const d = new Date(); d.setDate(0); refreshAmazonAdSpendMonth(formatDate(d).slice(0, 7)).catch(e => console.error('[Amazon Ads] mois précédent:', e.message)); });
 // Flux live : rafraîchit les 2 derniers jours toutes les 3 minutes (nouvelles commandes → événements)
