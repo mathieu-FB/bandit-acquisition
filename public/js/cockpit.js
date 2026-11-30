@@ -52,7 +52,11 @@
     const notes = [];
     if (scope === 'ecom' && c.coverage != null && c.coverage < 0.98) notes.push(`coût produit connu sur ${Math.round(c.coverage * 100)} % des unités, le reste est extrapolé`);
     if (scope === 'ecom' && c.freelance) notes.push(`marketing = pub ${eur(c.ads)} + freelance ${eur(c.freelance)}`);
-    if (scope === 'amazon') notes.push(`frais ${pct(c.fee_pct, 1)} du CA · expédition ${(c.ship_per_unit || 0).toLocaleString('fr-FR')} €/unité · pub du mois en cours`);
+    if (scope === 'amazon') {
+      const types = (c.ads_detail || []).reduce((a, m) => { for (const [k, v] of Object.entries(m.byType || {})) a[k] = (a[k] || 0) + v.spend; return a; }, {});
+      const tl = Object.keys(types).length ? ' (' + Object.entries(types).map(([k, v]) => `${k} ${eur(v)}`).join(' · ') + ')' : '';
+      notes.push(`frais ${pct(c.fee_pct, 1)} du CA · expédition ${(c.ship_per_unit || 0).toLocaleString('fr-FR')} €/unité · pub ${eur(c.ads)}${tl}${c.ads_period_end ? ' jusqu\'au ' + new Date(c.ads_period_end + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) : ''}${c.ads_complete === false ? ' · ATTENTION : un rapport pub manque, montant partiel' : ''}`);
+    }
     if (scope === 'b2b') notes.push(`coût produit = ${pct((c.cogs_ratio || 0) * 100, 0)} du CA × ${(c.cost_factor || 0).toLocaleString('fr-FR', { maximumFractionDigits: 3 })} · expédition ${pct(c.ship_pct, 0)} du facturé`);
     container.innerHTML = `<div class="contrib">
       <div class="contrib-title"><h4>${esc(opts.title || 'Contribution')} · CA ${eur(ca)}</h4><b class="${good ? 'good' : 'bad'}">${pct(c.contribution_pct, 1)}</b></div>
