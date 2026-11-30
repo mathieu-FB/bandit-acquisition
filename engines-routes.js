@@ -5,7 +5,7 @@ const margin = require('./margin');
 const cache = require('./cache');
 
 function register(app, h) {
-  const { ecomContribution, marketingForDay, daysBetween, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores, getParisDate } = h;
+  const { ecomContribution, marketingForDay, daysBetween, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores, getAmazonAdSpendMonth, fetchAmazonAdSpend, isAmazonAdsConfigured } = h;
   const db = cache.getDb();
   db.exec(`CREATE TABLE IF NOT EXISTS margin_amazon_adspend (month TEXT PRIMARY KEY, spend REAL NOT NULL, updated_at INTEGER NOT NULL)`);
   const stAd = {
@@ -66,12 +66,18 @@ function register(app, h) {
     const { units, coverage, cogsRatio, caProducts } = det;
     const cogsPeriod = ca * cogsRatio;
     const unitsPeriod = caProducts > 0 ? units * (ca / caProducts) : units;
-    // dépenses pub : MTD en cache pour le mois courant, snapshot mensuel sinon
-    let ads = 0;
+    // dépenses pub : par mois et par type (SP/SB/SD) depuis le store ; déclenche un rafraîchissement du mois courant si périmé
+    let ads = 0; const adsDetail = []; let adsComplete = true, adsAsOf = null, adsPeriodEnd = null;
     const cur = monthKeyOf(today());
+    if (isAmazonAdsConfigured && isAmazonAdsConfigured() && fetchAmazonAdSpend) fetchAmazonAdSpend();
     for (const mk of monthsBetween(start, end)) {
-      if (mk === cur) { const a = cache.getAmazonAdSpend(); const s = a && a.spend ? a.spend : 0; if (s > 0) stAd.set.run(mk, s, Date.now()); ads += s; }
-      else { const r = stAd.get.get(mk); ads += r ? r.spend : 0; }
+      const m = getAmazonAdSpendMonth ? getAmazonAdSpendMonth(mk) : null;
+      let total = m ? m.total : 0;
+      if ((!m || !Object.keys(m.byType).length) && mk === cur) { const a = cache.getAmazonAdSpend(); total = a && a.spend ? a.spend : 0; }
+      if ((!m || !Object.keys(m.byType).length) && mk !== cur) { const r = stAd.get.get(mk); total = r ? r.spend : 0; }
+      if (m && Object.keys(m.byType).length) { if (!m.complete) adsComplete = false; if (m.as_of) adsAsOf = adsAsOf == null ? m.as_of : Math.min(adsAsOf, m.as_of); if (m.period_end) adsPeriodEnd = m.period_end; }
+      adsDetail.push({ month: mk, total, byType: m ? m.byType : {}, complete: m ? m.complete : false });
+      ads += total;
     }
     // pro rata si la période ne couvre pas tout le(s) mois : on répartit les ads au prorata du CA
     const fees = ca * params.amazon_fee_pct / 100;
@@ -81,6 +87,7 @@ function register(app, h) {
       scope: 'amazon', start, end, configured: true, ca, orders, units: Math.round(unitsPeriod), cogs: cogsPeriod, coverage, fees, fee_pct: params.amazon_fee_pct, ship_cost: ship, ship_per_unit: params.amazon_ship_per_unit, ads,
       gross_margin: ca - cogsPeriod, gross_margin_pct: ca > 0 ? (ca - cogsPeriod) / ca * 100 : 0,
       contribution, contribution_pct: ca > 0 ? contribution / ca * 100 : 0, target_pct: params.amazon_target_pct, daily,
+      ads_detail: adsDetail, ads_complete: adsComplete, ads_as_of: adsAsOf, ads_period_end: adsPeriodEnd,
     };
   }
 
