@@ -76,7 +76,7 @@ function register(app, h) {
       if ((!m || !Object.keys(m.byType).length) && mk === cur) { const a = cache.getAmazonAdSpend(); total = a && a.spend ? a.spend : 0; }
       if ((!m || !Object.keys(m.byType).length) && mk !== cur) { const r = stAd.get.get(mk); total = r ? r.spend : 0; }
       if (m && Object.keys(m.byType).length) { if (!m.complete) adsComplete = false; if (m.as_of) adsAsOf = adsAsOf == null ? m.as_of : Math.min(adsAsOf, m.as_of); if (m.period_end) adsPeriodEnd = m.period_end; }
-      adsDetail.push({ month: mk, total, byType: m ? m.byType : {}, complete: m ? m.complete : false });
+      adsDetail.push({ month: mk, total, byType: m ? m.byType : {}, complete: m ? m.complete : false, pending: m ? m.pending : [] });
       ads += total;
     }
     // pro rata si la période ne couvre pas tout le(s) mois : on répartit les ads au prorata du CA

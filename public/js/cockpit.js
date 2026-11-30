@@ -55,7 +55,7 @@
     if (scope === 'amazon') {
       const types = (c.ads_detail || []).reduce((a, m) => { for (const [k, v] of Object.entries(m.byType || {})) a[k] = (a[k] || 0) + v.spend; return a; }, {});
       const tl = Object.keys(types).length ? ' (' + Object.entries(types).map(([k, v]) => `${k} ${eur(v)}`).join(' · ') + ')' : '';
-      notes.push(`frais ${pct(c.fee_pct, 1)} du CA · expédition ${(c.ship_per_unit || 0).toLocaleString('fr-FR')} €/unité · pub ${eur(c.ads)}${tl}${c.ads_period_end ? ' jusqu\'au ' + new Date(c.ads_period_end + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) : ''}${c.ads_complete === false ? ' · ATTENTION : un rapport pub manque, montant partiel' : ''}`);
+      notes.push(`frais ${pct(c.fee_pct, 1)} du CA · expédition ${(c.ship_per_unit || 0).toLocaleString('fr-FR')} €/unité · pub ${eur(c.ads)}${tl}${c.ads_period_end ? ' jusqu\'au ' + new Date(c.ads_period_end + 'T12:00:00').toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) : ''}${c.ads_complete === false ? ' · ATTENTION : un rapport pub manque, montant partiel' : ''}${(c.ads_detail || []).some(m => (m.pending || []).length) ? ' · rapports Amazon en cours : ' + (c.ads_detail || []).flatMap(m => (m.pending || []).map(p => p.type + ' depuis ' + new Date(p.requested_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))).join(', ') : ''}`);
     }
     if (scope === 'b2b') notes.push(`coût produit = ${pct((c.cogs_ratio || 0) * 100, 0)} du CA × ${(c.cost_factor || 0).toLocaleString('fr-FR', { maximumFractionDigits: 3 })} · expédition ${pct(c.ship_pct, 0)} du facturé`);
     container.innerHTML = `<div class="contrib">
