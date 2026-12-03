@@ -320,6 +320,9 @@ const ALLOWED_SOURCES = new Set([
   '295841693697',                         // Bandit x JUST
   'subscription_contract',                // Subscriptions
   'subscription_contract_checkout_one',   // Recharge Subscriptions
+  'tiktok',                               // TikTok Shop
+  'Zooplus SE',                           // Zooplus
+  'Choose',                               // Choose
 ]);
 
 async function fetchAllShopifyOrders(start, end) {
