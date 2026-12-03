@@ -6855,6 +6855,76 @@ app.get('/api/stock/debug/inventory-check', async (req, res) => {
   }
 });
 
+// Debug — liste 100% des commandes Shopify d'un jour par source_name.
+// Sans filtre ALLOWED_SOURCES, pour détecter les canaux non comptabilisés.
+app.get('/api/reporting/debug/sources', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' });
+    const date = (req.query.date || today).toString();
+
+    // Même logique que fetchAllShopifyOrders mais SANS le filter ALLOWED_SOURCES.
+    const startOffset = getParisOffset(new Date(`${date}T00:00:00`));
+    const endOffset = getParisOffset(new Date(`${date}T23:59:59`));
+    let url = `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2024-01/orders.json?` +
+      new URLSearchParams({
+        created_at_min: `${date}T00:00:00${startOffset}`,
+        created_at_max: `${date}T23:59:59${endOffset}`,
+        status: 'any',
+        limit: '250',
+        fields: 'id,name,created_at,subtotal_price,total_tax,source_name,financial_status,refunds',
+      }).toString();
+
+    const token = process.env.SHOPIFY_ACCESS_TOKEN;
+    const all = [];
+    while (url) {
+      const r = await fetch(url, { headers: { 'X-Shopify-Access-Token': token } });
+      if (!r.ok) break;
+      const data = await r.json();
+      all.push(...(data.orders || []));
+      const link = r.headers.get('link');
+      if (link && link.includes('rel="next"')) {
+        const m = link.match(/<([^>]+)>;\s*rel="next"/);
+        url = m ? m[1] : null;
+      } else url = null;
+    }
+
+    // Group by source_name
+    const bySource = {};
+    for (const o of all) {
+      const src = o.source_name || '(null)';
+      if (!bySource[src]) bySource[src] = { count: 0, voided: 0, refunded: 0, net_sales_ht: 0, in_ca: ALLOWED_SOURCES.has(src), sample_order_name: o.name };
+      bySource[src].count++;
+      if (o.financial_status === 'voided') bySource[src].voided++;
+      if (o.financial_status === 'refunded') bySource[src].refunded++;
+      if (o.financial_status !== 'voided') bySource[src].net_sales_ht += orderNetSalesHT(o);
+    }
+    const sources = Object.entries(bySource)
+      .map(([source_name, v]) => ({ source_name, ...v, net_sales_ht: Number(v.net_sales_ht.toFixed(2)) }))
+      .sort((a, b) => b.net_sales_ht - a.net_sales_ht);
+
+    const captured = sources.filter(s => s.in_ca);
+    const missed = sources.filter(s => !s.in_ca);
+    res.json({
+      date,
+      total_orders: all.length,
+      captured_in_ca: {
+        orders: captured.reduce((s, x) => s + x.count, 0),
+        net_sales_ht: Number(captured.reduce((s, x) => s + x.net_sales_ht, 0).toFixed(2)),
+      },
+      missed_from_ca: {
+        orders: missed.reduce((s, x) => s + x.count, 0),
+        net_sales_ht: Number(missed.reduce((s, x) => s + x.net_sales_ht, 0).toFixed(2)),
+      },
+      sources,
+      allowed_sources_config: [...ALLOWED_SOURCES],
+    });
+  } catch (err) {
+    console.error('[Reporting] debug sources error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Debug — liste les sales channels du store Shopify pour identifier
 // les source_name numériques (ex: 211278528513, 295841693697).
 app.get('/api/stock/debug/sales-channels', async (req, res) => {
