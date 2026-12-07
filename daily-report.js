@@ -40,6 +40,7 @@ function applyNotorietyToPair(metaObj, googleObj, startStr, endStr) {
 const ALLOWED_SOURCES = new Set([
   'web', 'JUST', '295841693697',
   'subscription_contract', 'subscription_contract_checkout_one',
+  'tiktok', 'Zooplus SE', 'Choose',
 ]);
 
 function formatDate(d) {
@@ -501,6 +502,32 @@ async function fetchTikTokStats(start, end) {
       purchases += p;
       revenue += p * parseFloat(m.value_per_complete_payment || 0);
     });
+
+    // GMV Max (TikTok Shop) — endpoint dédié, metrics distincts.
+    try {
+      const storesRes = await fetch(`https://business-api.tiktok.com/open_api/v1.3/gmv_max/store/list/?advertiser_id=${advertiserId}`, { headers: { 'Access-Token': token } });
+      const storesJson = await storesRes.json();
+      const storeIds = (storesJson.data?.store_list || []).map(s => s.store_id).filter(Boolean);
+      if (storeIds.length) {
+        const gmvParams = new URLSearchParams({
+          advertiser_id: advertiserId,
+          store_ids: JSON.stringify(storeIds),
+          dimensions: JSON.stringify(['campaign_id', 'stat_time_day']),
+          metrics: JSON.stringify(['cost', 'gross_revenue', 'orders']),
+          start_date: start, end_date: end, page: '1', page_size: '1000',
+        });
+        const gr = await fetch(`https://business-api.tiktok.com/open_api/v1.3/gmv_max/report/get/?${gmvParams.toString()}`, { headers: { 'Access-Token': token } });
+        const gj = await gr.json();
+        if (gj.code === 0) {
+          (gj.data?.list || []).forEach(row => {
+            const m = row.metrics || {};
+            spend += parseFloat(m.cost || 0);
+            purchases += parseInt(m.orders || 0);
+            revenue += parseFloat(m.gross_revenue || 0);
+          });
+        }
+      }
+    } catch (e) { /* silently skip GMV Max failures */ }
 
     return { spend, impressions, clicks, purchases, revenue, roas: spend > 0 ? revenue / spend : 0, cpm: impressions > 0 ? (spend / impressions) * 1000 : 0 };
   } catch (err) {
