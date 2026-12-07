@@ -399,7 +399,7 @@ function resolveCost(variantId, sku, productId) {
 }
 // Résolution tolérante pour les SKU Amazon : exact, puis normalisé (majuscules, sans séparateurs, sans suffixe FBA/AMZ)
 let skuIndex = null, skuIndexAt = 0;
-function normSku(sku) { return String(sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(FBA|AMZ|AMAZON)$/,''); }
+function normSku(sku) { return String(sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/(FBA|FBM|AMZ|AMAZON)(BIS)?$/,''); }
 function resolveCostLoose(sku) {
   if (!sku) return { cost: null, source: null, match: 'none' };
   const exact = resolveCost(null, sku, null);
