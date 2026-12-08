@@ -25,9 +25,10 @@
       <button class="tab-btn" data-tab="ecommerce"><i>01</i>E-commerce</button>
       <button class="tab-btn" data-tab="amazon"><i>02</i>Amazon</button>
       <button class="tab-btn" data-tab="b2b"><i>03</i>B2B</button>
-      <button class="tab-btn" data-tab="abonnes"><i>04</i>Abonnés</button>
-      <button class="tab-btn" data-tab="linkedin"><i>05</i>LinkedIn</button>
-      <a class="tab-btn tab-btn--link" href="/stock.html"><i>06</i>Stock &amp; Réappro</a>
+      <button class="tab-btn" data-tab="sav"><i>04</i>SAV</button>
+      <button class="tab-btn" data-tab="abonnes"><i>05</i>Abonnés</button>
+      <button class="tab-btn" data-tab="linkedin"><i>06</i>LinkedIn</button>
+      <a class="tab-btn tab-btn--link" href="/stock.html"><i>07</i>Stock &amp; Réappro</a>
     </nav>
     <div class="rail__foot">
       <div class="status-dots" id="statusDots"></div>
@@ -1290,6 +1291,62 @@
 
     </div>
   </div><!-- /tab-b2b -->
+
+  <!-- TAB: SAV -->
+  <div class="tab-content" id="tab-sav">
+    <div class="b2b-page">
+      <div class="b2b-toolbar" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin-bottom:16px">
+        <div>
+          <span class="ui-kicker">SAV · coût des draft orders non-B2B</span>
+          <div class="muted">Split GSS (tag « SAV GSS FRANCE ») vs Web (le reste)</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-ghost btn-sm" data-sav-range="mtd">MTD</button>
+          <button class="btn btn-ghost btn-sm" data-sav-range="7d">7j</button>
+          <button class="btn btn-ghost btn-sm" data-sav-range="30d">30j</button>
+          <button class="btn btn-ghost btn-sm" data-sav-range="qtd">QTD</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <label>Du <input type="date" id="savDateStart" class="form-control form-control-sm"></label>
+          <label>Au <input type="date" id="savDateEnd" class="form-control form-control-sm"></label>
+          <button class="btn btn-primary btn-sm" id="savApply">Appliquer</button>
+        </div>
+      </div>
+
+      <div id="savLoading" class="muted" style="display:none;padding:12px">Chargement…</div>
+
+      <!-- Résumé top : total + par groupe -->
+      <div class="b2b-kpi-grid" id="savKpis" style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px">
+        <div class="b2b-kpi-card">
+          <div class="muted">Total SAV</div>
+          <div style="font-size:24px"><b id="sav-total-cogs">—</b></div>
+          <div class="muted" id="sav-total-sub">— commandes · — unités</div>
+        </div>
+        <div class="b2b-kpi-card">
+          <div class="muted">GSS</div>
+          <div style="font-size:24px"><b id="sav-gss-cogs">—</b></div>
+          <div class="muted" id="sav-gss-sub">— commandes · — unités</div>
+        </div>
+        <div class="b2b-kpi-card">
+          <div class="muted">Web</div>
+          <div style="font-size:24px"><b id="sav-web-cogs">—</b></div>
+          <div class="muted" id="sav-web-sub">— commandes · — unités</div>
+        </div>
+      </div>
+
+      <!-- Deux tableaux produits -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div class="b2b-table-card">
+          <h3 class="b2b-section-title">Produits remboursés — GSS</h3>
+          <div id="savGssProducts"></div>
+        </div>
+        <div class="b2b-table-card">
+          <h3 class="b2b-section-title">Produits remboursés — Web</h3>
+          <div id="savWebProducts"></div>
+        </div>
+      </div>
+    </div>
+  </div><!-- /tab-sav -->
 
   <!-- TAB: LINKEDIN -->
   <!-- TAB: ABONNÉS -->

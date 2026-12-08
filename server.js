@@ -335,6 +335,10 @@ const B2B_SOURCES = new Set([
   '184460',
 ]);
 
+// Commandes SAV : uniquement draft orders, sans le tag b2b. Deux groupes :
+// GSS (tag SAV GSS FRANCE) et Web (tout le reste des draft orders non-b2b).
+const SAV_SOURCES = new Set(['shopify_draft_order']);
+
 async function fetchAllShopifyOrders(start, end) {
   const orders = [];
   // Use Europe/Paris timezone offsets so date boundaries match Shopify Analytics
@@ -7017,6 +7021,86 @@ app.get('/api/b2b/shopify-detail', async (req, res) => {
     res.json({ start, end, totals, clients: clientsArr });
   } catch (err) {
     console.error('[B2B] shopify-detail:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Détail SAV — draft orders Shopify sans le tag b2b, agrégés par produit (SKU).
+// Split en 2 groupes : GSS (tag "SAV GSS FRANCE") et Web (le reste).
+// Retourne pour chaque groupe un tableau trié par COGS desc.
+app.get('/api/sav/detail', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' });
+    const start = (req.query.start || today).toString();
+    const end = (req.query.end || today).toString();
+
+    const orders = await fetchShopifyOrdersBySource(start, end, SAV_SOURCES);
+    const valid = orders.filter(o =>
+      o.financial_status !== 'voided' &&
+      toParisDate(o.created_at) >= start &&
+      toParisDate(o.created_at) <= end &&
+      !hasTag(o.tags, 'b2b')
+    );
+
+    const groups = {
+      gss: { label: 'GSS', orders_count: 0, units: 0, cogs: 0, bySku: {} },
+      web: { label: 'Web', orders_count: 0, units: 0, cogs: 0, bySku: {} },
+    };
+
+    for (const o of valid) {
+      const g = hasTag(o.tags, 'SAV GSS FRANCE') ? groups.gss : groups.web;
+      g.orders_count++;
+      for (const li of o.line_items || []) {
+        const qty = li.quantity || 0;
+        const refundedQty = (o.refunds || [])
+          .flatMap(r => r.refund_line_items || [])
+          .filter(rli => rli.line_item_id === li.id)
+          .reduce((s, rli) => s + (rli.quantity || 0), 0);
+        const effective = qty - refundedQty;
+        if (effective <= 0) continue;
+        const resolved = margin.resolveCost(li.variant_id, li.sku, li.product_id);
+        const unitCost = resolved.cost || 0;
+        const key = li.sku || `(no-sku)-${li.product_id || li.variant_id || li.title}`;
+        if (!g.bySku[key]) g.bySku[key] = { sku: li.sku || '', title: li.title || li.name || '', variant_title: li.variant_title || '', qty: 0, unit_cost: resolved.cost || null, cogs: 0, cost_match: resolved.cost ? 'ok' : 'none' };
+        g.bySku[key].qty += effective;
+        g.bySku[key].cogs += unitCost * effective;
+        g.units += effective;
+        g.cogs += unitCost * effective;
+      }
+    }
+
+    const toProducts = (g) => Object.values(g.bySku).map(p => ({
+      ...p,
+      unit_cost: p.unit_cost != null ? Number(p.unit_cost.toFixed(2)) : null,
+      cogs: Number(p.cogs.toFixed(2)),
+    })).sort((a, b) => b.cogs - a.cogs);
+
+    const result = {
+      start, end,
+      gss: {
+        label: groups.gss.label,
+        orders_count: groups.gss.orders_count,
+        units: groups.gss.units,
+        cogs: Number(groups.gss.cogs.toFixed(2)),
+        products: toProducts(groups.gss),
+      },
+      web: {
+        label: groups.web.label,
+        orders_count: groups.web.orders_count,
+        units: groups.web.units,
+        cogs: Number(groups.web.cogs.toFixed(2)),
+        products: toProducts(groups.web),
+      },
+    };
+    result.total = {
+      orders_count: result.gss.orders_count + result.web.orders_count,
+      units: result.gss.units + result.web.units,
+      cogs: Number((result.gss.cogs + result.web.cogs).toFixed(2)),
+    };
+    res.json(result);
+  } catch (err) {
+    console.error('[SAV] detail:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
