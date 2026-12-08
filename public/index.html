@@ -1275,6 +1275,17 @@
           </table>
         </div>
 
+        <!-- Shopify B2B detail: client → orders → line items (prix HT, coût produit, marge) -->
+        <div class="b2b-table-card" id="b2bShopifyDetailWrap" style="margin-top:24px">
+          <div class="b2b-detail-head">
+            <h3 class="b2b-section-title">Détail Shopify B2B — contribution par client → commande → produit</h3>
+            <button class="btn btn-outline btn-sm" id="b2bShopifyRefresh">Actualiser</button>
+          </div>
+          <div id="b2bShopifyLoading" class="muted" style="padding:16px 0;display:none">Chargement…</div>
+          <div id="b2bShopifyTotals" class="muted" style="margin-bottom:12px"></div>
+          <div id="b2bShopifyClients"></div>
+        </div>
+
       </div><!-- /b2b-subtab-reporting -->
 
     </div>

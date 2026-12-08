@@ -2299,11 +2299,89 @@ async function loadB2BReport(range) {
     kpis.style.opacity = '1';
     b2bLoaded = true;
     if (window.Cockpit) Cockpit.loadB2BContribution();
+    loadB2BShopifyDetail(start, end);
   } catch (err) {
     console.error('[B2B] Load error:', err);
     loading.style.display = 'none';
     kpis.style.opacity = '1';
   }
+}
+
+// Détail Shopify B2B : client → commandes → line_items, pliable
+async function loadB2BShopifyDetail(start, end) {
+  const wrap = document.getElementById('b2bShopifyDetailWrap');
+  if (!wrap) return;
+  const loading = document.getElementById('b2bShopifyLoading');
+  const totalsEl = document.getElementById('b2bShopifyTotals');
+  const clientsEl = document.getElementById('b2bShopifyClients');
+  loading.style.display = 'block';
+  clientsEl.innerHTML = '';
+  totalsEl.textContent = '';
+  try {
+    const res = await fetch(`/api/b2b/shopify-detail?start=${start}&end=${end}`);
+    const data = await res.json();
+    if (data.error) { totalsEl.textContent = 'Erreur : ' + data.error; return; }
+    const t = data.totals;
+    totalsEl.innerHTML = `${t.clients} clients · ${t.orders} commandes · CA HT <b>${fmtB2BCurrency(t.ca)}</b> · COGS <b>${fmtB2BCurrency(t.cogs)}</b> · Marge <b>${fmtB2BCurrency(t.margin)}</b> (${t.margin_pct ?? '—'}%)`;
+    clientsEl.innerHTML = data.clients.map((c, i) => renderB2BShopifyClient(c, i)).join('');
+    // Click handlers pour déplier/replier
+    clientsEl.querySelectorAll('[data-b2b-toggle]').forEach(el => {
+      el.addEventListener('click', e => {
+        const target = document.getElementById(el.dataset.b2bToggle);
+        if (target) target.style.display = target.style.display === 'none' ? 'block' : 'none';
+      });
+    });
+  } catch (err) {
+    totalsEl.textContent = 'Erreur de chargement';
+    console.error('[B2B Shopify detail]', err);
+  } finally {
+    loading.style.display = 'none';
+  }
+}
+
+function renderB2BShopifyClient(c, idx) {
+  const cid = `b2bc-${idx}`;
+  const orders = c.orders.map((o, j) => renderB2BShopifyOrder(cid, o, j)).join('');
+  return `
+    <div class="b2b-shopify-client" style="border:1px solid #e5e7eb;border-radius:8px;margin-bottom:10px;padding:12px;background:#fff">
+      <div data-b2b-toggle="${cid}-orders" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center">
+        <div><b>${escapeHtml(c.name)}</b> <span class="muted">· ${c.orders_count} commandes</span></div>
+        <div style="text-align:right">
+          <div>CA <b>${fmtB2BCurrency(c.ca)}</b> · COGS ${fmtB2BCurrency(c.cogs)} · Marge <b>${fmtB2BCurrency(c.margin)}</b> (${c.margin_pct ?? '—'}%)</div>
+          <div class="muted" style="font-size:11px">coverage ${(c.coverage * 100).toFixed(0)}% · cliquer pour déplier ▾</div>
+        </div>
+      </div>
+      <div id="${cid}-orders" style="display:none;margin-top:12px">${orders}</div>
+    </div>`;
+}
+
+function renderB2BShopifyOrder(cid, o, j) {
+  const oid = `${cid}-o${j}`;
+  const items = o.line_items.map(li => `
+    <tr>
+      <td>${escapeHtml(li.title)}${li.variant_title ? ' <span class="muted">· ' + escapeHtml(li.variant_title) + '</span>' : ''}</td>
+      <td>${escapeHtml(li.sku || '—')}</td>
+      <td class="num">${li.qty}</td>
+      <td class="num">${fmtB2BCurrency(li.unit_price_ht)}</td>
+      <td class="num">${li.unit_cost != null ? fmtB2BCurrency(li.unit_cost) : '<span class="muted">—</span>'}</td>
+      <td class="num">${fmtB2BCurrency(li.line_price_ht)}</td>
+      <td class="num">${fmtB2BCurrency(li.line_cogs)}</td>
+      <td class="num"><b>${fmtB2BCurrency(li.margin)}</b></td>
+      <td class="num">${li.margin_pct != null ? li.margin_pct + '%' : '—'}</td>
+    </tr>`).join('');
+  return `
+    <div style="border-left:3px solid #d1d5db;padding:8px 12px;margin-bottom:8px">
+      <div data-b2b-toggle="${oid}-items" style="cursor:pointer;display:flex;justify-content:space-between">
+        <div><b>${escapeHtml(o.order_name || '')}</b> · ${o.created_at.slice(0, 10)} <span class="muted">· ${escapeHtml(o.source_name || '')} · ${escapeHtml(o.financial_status || '')}</span></div>
+        <div style="text-align:right">CA ${fmtB2BCurrency(o.ca)} · Marge <b>${fmtB2BCurrency(o.margin)}</b> (${o.margin_pct ?? '—'}%) <span class="muted">▾</span></div>
+      </div>
+      <div id="${oid}-items" style="display:none;margin-top:8px;overflow-x:auto">
+        <table class="b2b-clients-table" style="width:100%;font-size:12px">
+          <thead><tr><th>Produit</th><th>SKU</th><th class="num">Qty</th><th class="num">Prix HT u.</th><th class="num">Coût u.</th><th class="num">CA HT</th><th class="num">COGS</th><th class="num">Marge</th><th class="num">%</th></tr></thead>
+          <tbody>${items}</tbody>
+        </table>
+      </div>
+    </div>`;
 }
 
 // Peupler le dropdown filter source depuis la liste retournée par l'API.
