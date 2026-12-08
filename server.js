@@ -7035,7 +7035,7 @@ app.get('/api/b2b/shopify-detail', async (req, res) => {
 // Détail SAV — draft orders Shopify sans le tag b2b, agrégés par produit (SKU).
 // Split en 2 groupes : GSS (tag "SAV GSS FRANCE") et Web (le reste).
 // Retourne pour chaque groupe un tableau trié par COGS desc.
-app.get('/api/sav/detail', async (req, res) => {
+app.get('/api/sav-costs/detail', async (req, res) => {
   if (!requireAdmin(req, res)) return;
   try {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' });

@@ -3543,7 +3543,7 @@ async function loadSavDetail(start, end) {
   const loading = document.getElementById('savLoading');
   loading.style.display = 'block';
   try {
-    const res = await fetch(`/api/sav/detail?start=${start}&end=${end}`);
+    const res = await fetch(`/api/sav-costs/detail?start=${start}&end=${end}`);
     const data = await res.json();
     if (data.error) {
       document.getElementById('savGssProducts').innerHTML = `<div class="muted">Erreur : ${escapeHtml(data.error)}</div>`;
