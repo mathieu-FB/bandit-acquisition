@@ -6920,12 +6920,16 @@ app.get('/api/b2b/shopify-detail', async (req, res) => {
     const TAX_RATE = 1.2;
 
     const orders = await fetchShopifyOrdersBySource(start, end, B2B_SOURCES);
+    const voided = orders.filter(o => o.financial_status === 'voided').length;
+    const outOfRange = orders.filter(o => toParisDate(o.created_at) < start || toParisDate(o.created_at) > end).length;
+    const withoutB2bTag = orders.filter(o => !hasTag(o.tags, 'b2b')).length;
     const valid = orders.filter(o =>
       o.financial_status !== 'voided' &&
       toParisDate(o.created_at) >= start &&
       toParisDate(o.created_at) <= end &&
       hasTag(o.tags, 'b2b')
     );
+    console.log(`[B2B detail] ${start}→${end} fetched=${orders.length} voided=${voided} outOfRange=${outOfRange} noB2bTag=${withoutB2bTag} valid=${valid.length}`);
 
     const clientName = (o) => {
       const c = o.billing_address && o.billing_address.company;
@@ -7018,7 +7022,10 @@ app.get('/api/b2b/shopify-detail', async (req, res) => {
     totals.margin = Number((totals.ca - totals.cogs).toFixed(2));
     totals.margin_pct = totals.ca > 0 ? Number((totals.margin / totals.ca * 100).toFixed(1)) : null;
 
-    res.json({ start, end, totals, clients: clientsArr });
+    res.json({
+      start, end, totals, clients: clientsArr,
+      debug: { fetched: orders.length, voided, outOfRange, withoutB2bTag, valid: valid.length },
+    });
   } catch (err) {
     console.error('[B2B] shopify-detail:', err.message);
     res.status(500).json({ error: err.message });
