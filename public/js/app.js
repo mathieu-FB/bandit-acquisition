@@ -2939,6 +2939,7 @@ function switchTab(tabId) {
   if (tabId === 'cockpit' && window.Cockpit) Cockpit.start();
   if (tabId === 'amazon') loadAmazonDashboard();
   if (tabId === 'b2b' && !b2bLoaded) loadB2BReport('mtd');
+  if (tabId === 'sav' && !savLoaded) initSavTab();
   if (tabId === 'abonnes' && window.Cockpit && !Cockpit.isSubsLoaded()) Cockpit.loadSubscribers();
   if (tabId === 'linkedin') initLinkedinTab();
 
@@ -3499,3 +3500,84 @@ document.addEventListener('DOMContentLoaded', async () => {
     input.addEventListener('click', function() { this.showPicker(); });
   });
 });
+
+// ============================================================
+// TAB SAV — coût des draft orders non-B2B (GSS vs Web)
+// ============================================================
+let savLoaded = false;
+
+function savDateRange(range) {
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth();
+  const fmt = d => d.toISOString().slice(0, 10);
+  const today = fmt(now);
+  if (range === 'mtd') return { start: fmt(new Date(y, m, 1)), end: today };
+  if (range === '7d') { const s = new Date(now); s.setDate(s.getDate() - 6); return { start: fmt(s), end: today }; }
+  if (range === '30d') { const s = new Date(now); s.setDate(s.getDate() - 29); return { start: fmt(s), end: today }; }
+  if (range === 'qtd') { const q = Math.floor(m / 3); return { start: fmt(new Date(y, q * 3, 1)), end: today }; }
+  return { start: today, end: today };
+}
+
+function initSavTab() {
+  const { start, end } = savDateRange('mtd');
+  document.getElementById('savDateStart').value = start;
+  document.getElementById('savDateEnd').value = end;
+  loadSavDetail(start, end);
+  document.querySelectorAll('[data-sav-range]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const { start, end } = savDateRange(btn.dataset.savRange);
+      document.getElementById('savDateStart').value = start;
+      document.getElementById('savDateEnd').value = end;
+      loadSavDetail(start, end);
+    });
+  });
+  document.getElementById('savApply').addEventListener('click', () => {
+    const s = document.getElementById('savDateStart').value;
+    const e = document.getElementById('savDateEnd').value;
+    if (s && e) loadSavDetail(s, e);
+  });
+  savLoaded = true;
+}
+
+async function loadSavDetail(start, end) {
+  const loading = document.getElementById('savLoading');
+  loading.style.display = 'block';
+  try {
+    const res = await fetch(`/api/sav/detail?start=${start}&end=${end}`);
+    const data = await res.json();
+    if (data.error) {
+      document.getElementById('savGssProducts').innerHTML = `<div class="muted">Erreur : ${escapeHtml(data.error)}</div>`;
+      return;
+    }
+    const eur = n => (n || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+    document.getElementById('sav-total-cogs').textContent = eur(data.total.cogs);
+    document.getElementById('sav-total-sub').textContent = `${data.total.orders_count} commandes · ${data.total.units} unités`;
+    document.getElementById('sav-gss-cogs').textContent = eur(data.gss.cogs);
+    document.getElementById('sav-gss-sub').textContent = `${data.gss.orders_count} commandes · ${data.gss.units} unités`;
+    document.getElementById('sav-web-cogs').textContent = eur(data.web.cogs);
+    document.getElementById('sav-web-sub').textContent = `${data.web.orders_count} commandes · ${data.web.units} unités`;
+    document.getElementById('savGssProducts').innerHTML = renderSavProducts(data.gss.products);
+    document.getElementById('savWebProducts').innerHTML = renderSavProducts(data.web.products);
+  } catch (err) {
+    console.error('[SAV]', err);
+  } finally {
+    loading.style.display = 'none';
+  }
+}
+
+function renderSavProducts(products) {
+  if (!products.length) return '<div class="muted" style="padding:16px 0">Aucune commande sur la période.</div>';
+  const rows = products.map(p => `
+    <tr>
+      <td>${escapeHtml(p.title)}${p.variant_title ? ' <span class="muted">· ' + escapeHtml(p.variant_title) + '</span>' : ''}</td>
+      <td>${escapeHtml(p.sku || '—')}</td>
+      <td class="num">${p.qty}</td>
+      <td class="num">${p.unit_cost != null ? p.unit_cost.toFixed(2) + '€' : '<span class="muted">—</span>'}</td>
+      <td class="num"><b>${p.cogs.toFixed(2)}€</b></td>
+    </tr>`).join('');
+  return `
+    <table class="b2b-clients-table" style="width:100%;font-size:13px">
+      <thead><tr><th>Produit</th><th>SKU</th><th class="num">Qty</th><th class="num">Coût u.</th><th class="num">COGS total</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
