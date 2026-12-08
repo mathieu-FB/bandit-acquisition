@@ -5,7 +5,7 @@ const margin = require('./margin');
 const cache = require('./cache');
 
 function register(app, h) {
-  const { ecomContribution, marketingForDay, daysBetween, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores, getAmazonAdSpendMonth, fetchAmazonAdSpend, isAmazonAdsConfigured, B2B_SOURCES, fetchShopifyOrdersBySource, toParisDate, orderNetSalesHT } = h;
+  const { ecomContribution, marketingForDay, daysBetween, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores, getAmazonAdSpendMonth, fetchAmazonAdSpend, isAmazonAdsConfigured, B2B_SOURCES, fetchShopifyOrdersBySource, toParisDate, orderNetSalesHT, hasTag } = h;
   const db = cache.getDb();
   db.exec(`CREATE TABLE IF NOT EXISTS margin_amazon_adspend (month TEXT PRIMARY KEY, spend REAL NOT NULL, updated_at INTEGER NOT NULL)`);
   const stAd = {
@@ -98,7 +98,7 @@ function register(app, h) {
     const params = margin.getParams();
     let orders = [];
     try { orders = await fetchShopifyOrdersBySource(start, end, B2B_SOURCES); } catch (e) { console.error('[B2B] shopify fetch:', e.message); }
-    const valid = orders.filter(o => o.financial_status !== 'voided');
+    const valid = orders.filter(o => o.financial_status !== 'voided' && hasTag(o.tags, 'b2b'));
     let ca = 0, cogs = 0, units = 0, unitsCosted = 0;
     const daily = {};
     for (const o of valid) {
