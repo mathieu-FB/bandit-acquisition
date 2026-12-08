@@ -5,7 +5,7 @@ const margin = require('./margin');
 const cache = require('./cache');
 
 function register(app, h) {
-  const { ecomContribution, marketingForDay, daysBetween, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores, getAmazonAdSpendMonth, fetchAmazonAdSpend, isAmazonAdsConfigured } = h;
+  const { ecomContribution, marketingForDay, daysBetween, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores, getAmazonAdSpendMonth, fetchAmazonAdSpend, isAmazonAdsConfigured, B2B_SOURCES, fetchShopifyOrdersBySource, toParisDate, orderNetSalesHT } = h;
   const db = cache.getDb();
   db.exec(`CREATE TABLE IF NOT EXISTS margin_amazon_adspend (month TEXT PRIMARY KEY, spend REAL NOT NULL, updated_at INTEGER NOT NULL)`);
   const stAd = {
@@ -92,26 +92,41 @@ function register(app, h) {
   }
 
   // ---------- B2B ----------
-  async function b2bContribution(start, end, ecom) {
+  // Calculé depuis Shopify (sources B2B exclusives de ALLOWED_SOURCES).
+  // CA = subtotal HT - refunds ; COGS = Σ line_items × unit_cost (margin.resolveCost).
+  async function b2bContribution(start, end) {
     const params = margin.getParams();
-    let deals = [];
-    try { deals = await fetchAllWonDealsCached(); } catch (e) { console.error('[B2B] deals:', e.message); }
-    const inRange = deals.filter(d => {
-      if (!d.won_time) return false;
-      const day = d.won_time.slice(0, 10);
-      const name = (d.org_id && d.org_id.name) || d.org_name || '';
-      return day >= start && day <= end && !B2B_EXCLUDED_CLIENTS.some(x => name.toUpperCase().includes(x.toUpperCase()));
-    });
-    const ca = inRange.reduce((s, d) => s + (d.value || 0), 0);
-    const ecomRatio = ecom && ecom.product_sales > 0 ? ecom.cogs / ecom.product_sales : 0.42;
-    const ratio = params.b2b_cogs_ratio > 0 ? params.b2b_cogs_ratio / 100 : ecomRatio;
-    const cogs = ca * ratio * params.b2b_cost_factor;
+    let orders = [];
+    try { orders = await fetchShopifyOrdersBySource(start, end, B2B_SOURCES); } catch (e) { console.error('[B2B] shopify fetch:', e.message); }
+    const valid = orders.filter(o => o.financial_status !== 'voided');
+    let ca = 0, cogs = 0, units = 0, unitsCosted = 0;
+    const daily = {};
+    for (const o of valid) {
+      const day = toParisDate(o.created_at);
+      if (day < start || day > end) continue;
+      const net = orderNetSalesHT(o);
+      ca += net;
+      daily[day] = (daily[day] || 0) + net;
+      for (const li of o.line_items || []) {
+        const qty = li.quantity || 0;
+        const refundedQty = (o.refunds || [])
+          .flatMap(r => r.refund_line_items || [])
+          .filter(rli => rli.line_item_id === li.id)
+          .reduce((s, rli) => s + (rli.quantity || 0), 0);
+        const effective = qty - refundedQty;
+        if (effective <= 0) continue;
+        units += effective;
+        const resolved = margin.resolveCost(li.variant_id, li.sku, li.product_id);
+        if (resolved.cost) { cogs += effective * resolved.cost; unitsCosted += effective; }
+      }
+    }
+    const coverage = units > 0 ? unitsCosted / units : 0;
+    const cogsRatio = ca > 0 ? cogs / ca : 0;
     const ship = ca * params.b2b_ship_pct / 100;
     const contribution = ca - cogs - ship;
-    const daily = {};
-    inRange.forEach(d => { const day = d.won_time.slice(0, 10); daily[day] = (daily[day] || 0) + (d.value || 0); });
     return {
-      scope: 'b2b', start, end, ca, deals: inRange.length, cogs, cogs_ratio: ratio, cost_factor: params.b2b_cost_factor, ship_cost: ship, ship_pct: params.b2b_ship_pct,
+      scope: 'b2b', start, end, ca, deals: valid.length, cogs, cogs_ratio: cogsRatio, coverage,
+      ship_cost: ship, ship_pct: params.b2b_ship_pct,
       gross_margin: ca - cogs, gross_margin_pct: ca > 0 ? (ca - cogs) / ca * 100 : 0,
       contribution, contribution_pct: ca > 0 ? contribution / ca * 100 : 0, target_pct: params.b2b_target_pct,
       daily: Object.entries(daily).sort().map(([day, v]) => ({ day, ca: v })),
@@ -120,7 +135,7 @@ function register(app, h) {
 
   async function contributionAll(start, end) {
     const ecom = ecomContribution(start, end);
-    const [amazon, b2b] = await Promise.all([amazonContribution(start, end), b2bContribution(start, end, ecom)]);
+    const [amazon, b2b] = await Promise.all([amazonContribution(start, end), b2bContribution(start, end)]);
     const total = { ca: ecom.ca + amazon.ca + b2b.ca, contribution: ecom.contribution + amazon.contribution + b2b.contribution };
     total.contribution_pct = total.ca > 0 ? total.contribution / total.ca * 100 : 0;
     return { start, end, ecom, amazon, b2b, total };

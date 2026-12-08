@@ -325,6 +325,16 @@ const ALLOWED_SOURCES = new Set([
   'Choose',                               // Choose
 ]);
 
+// Commandes B2B — calculées depuis Shopify (CA + COGS précis via unit_cost).
+// Exclusif de ALLOWED_SOURCES : les commandes B2B ne doivent pas être
+// comptées dans le CA e-commerce.
+const B2B_SOURCES = new Set([
+  'shopify_draft_order',
+  'faire',
+  '211278528513',
+  '184460',
+]);
+
 async function fetchAllShopifyOrders(start, end) {
   const orders = [];
   // Use Europe/Paris timezone offsets so date boundaries match Shopify Analytics
@@ -360,6 +370,36 @@ async function fetchAllShopifyOrders(start, end) {
     }
   }
   return orders;
+}
+
+// Fetch toutes les commandes Shopify filtrées par un set de source_name donné.
+// Inclut line_items pour permettre le calcul COGS via margin.resolveCost.
+// Utilisé par b2bContribution (sources B2B exclusives de ALLOWED_SOURCES).
+async function fetchShopifyOrdersBySource(start, end, sources) {
+  const startOffset = getParisOffset(new Date(`${start}T00:00:00`));
+  const endOffset = getParisOffset(new Date(`${end}T23:59:59`));
+  let url = `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2024-01/orders.json?` +
+    new URLSearchParams({
+      created_at_min: `${start}T00:00:00${startOffset}`,
+      created_at_max: `${end}T23:59:59${endOffset}`,
+      status: 'any',
+      limit: '250',
+      fields: 'id,name,created_at,subtotal_price,total_tax,source_name,financial_status,refunds,line_items,total_shipping_price_set',
+    }).toString();
+  const token = process.env.SHOPIFY_ACCESS_TOKEN;
+  const out = [];
+  while (url) {
+    const r = await fetch(url, { headers: { 'X-Shopify-Access-Token': token, 'Content-Type': 'application/json' } });
+    if (!r.ok) break;
+    const data = await r.json();
+    out.push(...(data.orders || []).filter(o => sources.has(o.source_name)));
+    const link = r.headers.get('link');
+    if (link && link.includes('rel="next"')) {
+      const m = link.match(/<([^>]+)>;\s*rel="next"/);
+      url = m ? m[1] : null;
+    } else url = null;
+  }
+  return out;
 }
 
 // Get refund amount in shop currency (EUR) — handles multi-currency orders
@@ -8131,6 +8171,7 @@ const marginApi = require('./margin-routes').register(app, {
 require('./engines-routes').register(app, {
   ...marginApi, ensureCached, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores,
   getAmazonAdSpendMonth, fetchAmazonAdSpend, isAmazonAdsConfigured,
+  B2B_SOURCES, fetchShopifyOrdersBySource, toParisDate, orderNetSalesHT,
 });
 subscribers.register(app);
 // Abonnés : synchro incrémentale toutes les 2 h
