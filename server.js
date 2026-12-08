@@ -6858,21 +6858,23 @@ app.get('/api/stock/debug/inventory-check', async (req, res) => {
   }
 });
 
-// Debug — liste 100% des commandes Shopify d'un jour par source_name.
+// Debug — liste 100% des commandes Shopify sur une plage, groupées par source_name.
 // Sans filtre ALLOWED_SOURCES, pour détecter les canaux non comptabilisés.
+// Accepte ?date=YYYY-MM-DD (un seul jour) ou ?start=YYYY-MM-DD&end=YYYY-MM-DD.
 app.get('/api/reporting/debug/sources', async (req, res) => {
   if (!requireAdmin(req, res)) return;
   try {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' });
-    const date = (req.query.date || today).toString();
+    const start = (req.query.start || req.query.date || today).toString();
+    const end = (req.query.end || req.query.date || today).toString();
 
     // Même logique que fetchAllShopifyOrders mais SANS le filter ALLOWED_SOURCES.
-    const startOffset = getParisOffset(new Date(`${date}T00:00:00`));
-    const endOffset = getParisOffset(new Date(`${date}T23:59:59`));
+    const startOffset = getParisOffset(new Date(`${start}T00:00:00`));
+    const endOffset = getParisOffset(new Date(`${end}T23:59:59`));
     let url = `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2024-01/orders.json?` +
       new URLSearchParams({
-        created_at_min: `${date}T00:00:00${startOffset}`,
-        created_at_max: `${date}T23:59:59${endOffset}`,
+        created_at_min: `${start}T00:00:00${startOffset}`,
+        created_at_max: `${end}T23:59:59${endOffset}`,
         status: 'any',
         limit: '250',
         fields: 'id,name,created_at,subtotal_price,total_tax,source_name,financial_status,refunds',
@@ -6909,7 +6911,7 @@ app.get('/api/reporting/debug/sources', async (req, res) => {
     const captured = sources.filter(s => s.in_ca);
     const missed = sources.filter(s => !s.in_ca);
     res.json({
-      date,
+      range: { start, end },
       total_orders: all.length,
       captured_in_ca: {
         orders: captured.reduce((s, x) => s + x.count, 0),
