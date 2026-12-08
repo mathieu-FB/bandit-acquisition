@@ -6898,6 +6898,117 @@ app.get('/api/stock/debug/inventory-check', async (req, res) => {
   }
 });
 
+// Détail B2B par client → commandes → line_items (prix HT + coût produit + marge).
+// Utilise les sources B2B et calcule tout depuis Shopify (pas de ratio).
+app.get('/api/b2b/shopify-detail', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' });
+    const start = (req.query.start || today).toString();
+    const end = (req.query.end || today).toString();
+    const TAX_RATE = 1.2;
+
+    const orders = await fetchShopifyOrdersBySource(start, end, B2B_SOURCES);
+    const valid = orders.filter(o => o.financial_status !== 'voided' && toParisDate(o.created_at) >= start && toParisDate(o.created_at) <= end);
+
+    const clientName = (o) => {
+      const c = o.billing_address && o.billing_address.company;
+      if (c && c.trim()) return c.trim();
+      const cu = o.customer;
+      if (cu && (cu.first_name || cu.last_name)) return `${cu.first_name || ''} ${cu.last_name || ''}`.trim();
+      return o.source_name || 'Inconnu';
+    };
+
+    const clients = {};
+    for (const o of valid) {
+      const name = clientName(o);
+      if (!clients[name]) clients[name] = { name, orders_count: 0, ca: 0, cogs: 0, units: 0, units_costed: 0, orders: [] };
+      const client = clients[name];
+
+      const orderDetail = {
+        order_id: o.id,
+        order_name: o.name,
+        created_at: o.created_at,
+        financial_status: o.financial_status,
+        source_name: o.source_name,
+        ca: 0, cogs: 0, line_items: [],
+      };
+
+      for (const li of o.line_items || []) {
+        const qty = li.quantity || 0;
+        const refundedQty = (o.refunds || [])
+          .flatMap(r => r.refund_line_items || [])
+          .filter(rli => rli.line_item_id === li.id)
+          .reduce((s, rli) => s + (rli.quantity || 0), 0);
+        const effective = qty - refundedQty;
+        if (effective <= 0) continue;
+
+        const discount = (li.discount_allocations || []).reduce((s, d) => s + parseFloat(d.amount || 0), 0);
+        const linePriceTtc = parseFloat(li.price || 0) * effective - discount * (effective / (qty || 1));
+        const linePriceHt = linePriceTtc / TAX_RATE;
+        const unitPriceHt = effective > 0 ? linePriceHt / effective : 0;
+
+        const resolved = margin.resolveCost(li.variant_id, li.sku, li.product_id);
+        const unitCost = resolved.cost || 0;
+        const lineCogs = unitCost * effective;
+        const lineMargin = linePriceHt - lineCogs;
+
+        orderDetail.line_items.push({
+          sku: li.sku || '',
+          title: li.title || li.name || '',
+          variant_title: li.variant_title || '',
+          qty: effective,
+          unit_price_ht: Number(unitPriceHt.toFixed(2)),
+          unit_cost: resolved.cost ? Number(unitCost.toFixed(2)) : null,
+          line_price_ht: Number(linePriceHt.toFixed(2)),
+          line_cogs: Number(lineCogs.toFixed(2)),
+          margin: Number(lineMargin.toFixed(2)),
+          margin_pct: linePriceHt > 0 ? Number((lineMargin / linePriceHt * 100).toFixed(1)) : null,
+          cost_match: resolved.cost ? 'ok' : 'none',
+        });
+
+        orderDetail.ca += linePriceHt;
+        orderDetail.cogs += lineCogs;
+        client.units += effective;
+        if (resolved.cost) client.units_costed += effective;
+      }
+
+      orderDetail.ca = Number(orderDetail.ca.toFixed(2));
+      orderDetail.cogs = Number(orderDetail.cogs.toFixed(2));
+      orderDetail.margin = Number((orderDetail.ca - orderDetail.cogs).toFixed(2));
+      orderDetail.margin_pct = orderDetail.ca > 0 ? Number(((orderDetail.ca - orderDetail.cogs) / orderDetail.ca * 100).toFixed(1)) : null;
+
+      client.orders.push(orderDetail);
+      client.orders_count++;
+      client.ca += orderDetail.ca;
+      client.cogs += orderDetail.cogs;
+    }
+
+    const clientsArr = Object.values(clients).map(c => ({
+      ...c,
+      ca: Number(c.ca.toFixed(2)),
+      cogs: Number(c.cogs.toFixed(2)),
+      margin: Number((c.ca - c.cogs).toFixed(2)),
+      margin_pct: c.ca > 0 ? Number(((c.ca - c.cogs) / c.ca * 100).toFixed(1)) : null,
+      coverage: c.units > 0 ? Number((c.units_costed / c.units).toFixed(3)) : 0,
+      orders: c.orders.sort((a, b) => b.ca - a.ca),
+    })).sort((a, b) => b.margin - a.margin);
+
+    const totals = clientsArr.reduce((acc, c) => ({
+      ca: acc.ca + c.ca, cogs: acc.cogs + c.cogs, orders: acc.orders + c.orders_count, clients: acc.clients + 1,
+    }), { ca: 0, cogs: 0, orders: 0, clients: 0 });
+    totals.ca = Number(totals.ca.toFixed(2));
+    totals.cogs = Number(totals.cogs.toFixed(2));
+    totals.margin = Number((totals.ca - totals.cogs).toFixed(2));
+    totals.margin_pct = totals.ca > 0 ? Number((totals.margin / totals.ca * 100).toFixed(1)) : null;
+
+    res.json({ start, end, totals, clients: clientsArr });
+  } catch (err) {
+    console.error('[B2B] shopify-detail:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Debug — liste 100% des commandes Shopify sur une plage, groupées par source_name.
 // Sans filtre ALLOWED_SOURCES, pour détecter les canaux non comptabilisés.
 // Accepte ?date=YYYY-MM-DD (un seul jour) ou ?start=YYYY-MM-DD&end=YYYY-MM-DD.
