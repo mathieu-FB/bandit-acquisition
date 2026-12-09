@@ -6998,10 +6998,18 @@ app.get('/api/b2b/shopify-detail', async (req, res) => {
       orderDetail.margin = Number((orderDetail.ca - orderDetail.cogs).toFixed(2));
       orderDetail.margin_pct = orderDetail.ca > 0 ? Number(((orderDetail.ca - orderDetail.cogs) / orderDetail.ca * 100).toFixed(1)) : null;
 
+      // Skip les commandes à 0€ (samples / cadeaux / drafts avortés).
+      if (orderDetail.ca <= 0) continue;
+
       client.orders.push(orderDetail);
       client.orders_count++;
       client.ca += orderDetail.ca;
       client.cogs += orderDetail.cogs;
+    }
+
+    // Supprime les clients qui n'ont plus aucune commande après filtrage.
+    for (const name of Object.keys(clients)) {
+      if (clients[name].orders_count === 0) delete clients[name];
     }
 
     const clientsArr = Object.values(clients).map(c => ({
