@@ -32,6 +32,7 @@ stockDb.init();
 const stockSuivi = require('./stock/suivi');
 stockSuivi.init({ docsDir: path.join(DATA_DIR, 'bdc-docs') });
 const stockDrive = require('./stock/drive');
+const stockMails = require('./stock/mails');
 stockDrive.init({
   db: cache.getDb(), publicUrl: process.env.PUBLIC_URL || '', authSecret: process.env.AUTH_SECRET || 'bandit',
   clientId: process.env.GOOGLE_CLIENT_ID || '', clientSecret: process.env.GOOGLE_CLIENT_SECRET || '', rootFolderId: process.env.DRIVE_ROOT_FOLDER_ID || '',
@@ -5559,6 +5560,14 @@ cron.schedule('0 8 * * 1-6', async () => {
   }
 }, { timezone: 'Europe/Paris' });
 
+// Digest des points bloquants sur les commandes fournisseurs (seulement s'il y en a).
+cron.schedule('45 7 * * 1-6', async () => {
+  try {
+    const r = await stockMails.digest({ dryRun: false, publicUrl: PUBLIC_URL });
+    console.log(`[Cron] Digest commandes fournisseurs : ${r.sent ? `envoyé (${r.count} point(s))` : r.reason}`);
+  } catch (err) { console.error('[Cron] Digest commandes fournisseurs:', err.message); }
+}, { timezone: 'Europe/Paris' });
+
 cron.schedule('30 7 * * 1', async () => {
   console.log('[Cron] Triggering stock weekly recap...');
   try {
@@ -6605,6 +6614,30 @@ app.post('/api/stock/bdc/:id/transport/degrouper', (req, res) => {
 app.put('/api/stock/bdc/:id/contacts', (req, res) => {
   if (!requireAdmin(req, res)) return;
   try { res.json(stockSuivi.setContacts(Number(req.params.id), (req.body && req.body.contacts) || [])); } catch (err) { suiviErr(res, err); }
+});
+// Génération du modèle packing list + invoice (XLSX) : stocké comme document du dossier, coche la tâche.
+app.post('/api/stock/bdc/:id/documents/generer/pl-invoice', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.genererPlInvoice(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
+});
+// Mails depuis le dossier : aperçu pré-rempli puis envoi (SendGrid, pièces jointes = documents du dossier).
+app.get('/api/stock/mails/status', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  res.json(stockMails.status());
+});
+app.get('/api/stock/bdc/:id/mails/preview', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockMails.preview(Number(req.params.id), String(req.query.template || ''))); } catch (err) { suiviErr(res, err); }
+});
+app.post('/api/stock/bdc/:id/mails/send', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(await stockMails.send(Number(req.params.id), req.body || {})); }
+  catch (err) { res.status(/introuvable|inconnu/.test(err.message) ? 404 : /SendGrid|destinataire|vide/.test(err.message) ? 400 : 502).json({ error: err.message }); }
+});
+// Digest des points bloquants (dry-run par défaut ; send=1 pour envoyer)
+app.post('/api/stock/suivi/digest', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(await stockMails.digest({ dryRun: req.query.send !== '1', publicUrl: PUBLIC_URL })); } catch (err) { res.status(500).json({ error: err.message }); }
 });
 app.post('/api/stock/bdc/:id/documents', suiviUpload.single('file'), (req, res) => {
   if (!requireAdmin(req, res)) return;

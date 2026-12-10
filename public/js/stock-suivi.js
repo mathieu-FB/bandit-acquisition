@@ -15,6 +15,12 @@
   const AIDE = { comparatif_prix: ['Voir les prix', 'lignes'], commande_distributeur: ['Commandes distributeur', null], receptionner: ['Saisir la réception', null], valider: ['Valider la commande', null], archiver: ['Archiver', null] };
   const CHAMP_LABELS = { acompte_montant: 'montant', acompte_date: 'date', complement_montant: 'montant', complement_date: 'date', numero_reception_vs: 'n° de réception', mode_transport: 'mode', date_eta: 'ETA', distributeur_numero: 'n° de commande ELVETIS' };
   AIDE.distributeur = ['Renseigner la commande ELVETIS', 'transport'];
+  // Lot 3 : génération du modèle PL + invoice et mails pré-remplis (le 2e élément = modèle de mail).
+  AIDE.generer_pl_invoice = ['Générer packing list + invoice', null];
+  AIDE.mail_transitaire = ['Envoyer la demande de devis', 'demande_devis_transitaire'];
+  AIDE.mail_arnaud = ['Demander le n° de réception', 'numero_reception_vs'];
+  AIDE.carton_marks = ['Envoyer au fournisseur', 'carton_marks_fournisseur'];
+  const MAIL_AIDES = new Set(['mail_transitaire', 'mail_arnaud', 'carton_marks']);
 
   async function api(method, url, body, isForm) {
     const r = await fetch(url, { method, credentials: 'same-origin', headers: isForm || !body ? undefined : { 'Content-Type': 'application/json' }, body: isForm ? body : (body ? JSON.stringify(body) : undefined) });
@@ -125,10 +131,12 @@
     else if (t.statut === 'done') state = docs.length ? docs.map(docChip).join('') : (t.auto ? '<span class="sv-state muted">auto</span>' : '');
     else if (t.type === 'doc') {
       const manque = (t.champs || []).filter(c => current.bdc[c] == null || current.bdc[c] === '').map(c => CHAMP_LABELS[c] || c);
-      state = docs.length && manque.length ? `${docs.map(docChip).join('')}<span class="sv-state warn">${esc(manque.join(' + '))} → <a href="#" data-act="pane" data-pane="transport">Paiements</a></span>` : '<span class="sv-state attendu">attendu</span>';
+      const aideLink = t.aide && AIDE[t.aide] ? ` <a href="#" class="sv-state link" data-act="aide" data-aide="${t.aide}">${AIDE[t.aide][0]}</a>` : '';
+      state = docs.length && manque.length ? `${docs.map(docChip).join('')}<span class="sv-state warn">${esc(manque.join(' + '))} → <a href="#" data-act="pane" data-pane="transport">Paiements</a></span>` : `<span class="sv-state attendu">attendu</span>${aideLink}`;
     } else if (t.type === 'saisie') {
       const manque = t.champs ? t.champs.filter(c => current.bdc[c] == null || current.bdc[c] === '').map(c => CHAMP_LABELS[c] || c) : ['contact'];
-      state = `<span class="sv-state warn">${esc(manque.join(', '))} → <a href="#" data-act="pane" data-pane="${t.champs ? 'transport' : 'contacts'}">${t.champs ? 'Transport & paiements' : 'Contacts'}</a></span>`;
+      const aideLink = t.aide && AIDE[t.aide] ? ` · <a href="#" class="sv-state link" data-act="aide" data-aide="${t.aide}">${AIDE[t.aide][0]}</a>` : '';
+      state = `<span class="sv-state warn">${esc(manque.join(', '))} → <a href="#" data-act="pane" data-pane="${t.champs ? 'transport' : 'contacts'}">${t.champs ? 'Transport & paiements' : 'Contacts'}</a>${aideLink}</span>`;
     } else if (t.aide && AIDE[t.aide]) state = `<a href="#" class="sv-state link" data-act="aide" data-aide="${t.aide}">${AIDE[t.aide][0]}</a>`;
     const side = (t.shared ? `<a class="sv-shared" href="#bdc/${t.shared_with.id}" title="Élément d'expédition porté par ${esc(t.shared_with.reference)}">⇄ ${esc(t.shared_with.reference)}</a> ` : '') + (t.statut === 'todo' ? `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="na">N/A</button>` : `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="todo">annuler</button>`);
     return `<li class="sv-task ${t.statut}">
@@ -200,7 +208,7 @@
             <span class="ui-kicker">Prochaine action</span>
             <div class="sv-action-label">${act ? esc(act.label) : (s.phase === 'archive' ? 'Commande archivée' : 'Rien à faire pour le moment')}</div>
             ${actBtn ? `<div class="sv-action-btn">${actBtn}</div>` : ''}
-            <div class="sv-bloquants">${s.bloquants.length ? s.bloquants.map(x => `<span class="sv-chip ${x.level}">${esc(x.message)}</span>`).join('') : '<span class="sv-sub">aucun point bloquant</span>'}</div>
+            <div class="sv-bloquants">${s.bloquants.length ? s.bloquants.map(x => `<span class="sv-chip ${x.level}">${esc(x.message)}${x.relance ? (x.relance_envoyee ? `<a href="#" class="sv-relance done" data-act="compose" data-template="${x.relance}" title="Relance envoyée le ${dateTime(x.relance_envoyee)} — cliquer pour relancer à nouveau">relancé ${dateFr(dateInput(x.relance_envoyee))}</a>` : `<a href="#" class="sv-relance" data-act="compose" data-template="${x.relance}">Relancer</a>`) : ''}</span>`).join('') : '<span class="sv-sub">aucun point bloquant</span>'}</div>
           </div>
 
           <div class="card" id="svDocs">
@@ -265,6 +273,12 @@
             : `<p class="sv-sub">Deux commandes (même fournisseur ou non) peuvent voyager ensemble : devis transitaire, transport, n° de réception VS, facture transitaire et IMA sont alors partagés, et l'ETA est commune.</p>
                <div class="sv-group-form"><select id="svGroupWith"><option value="">— Regrouper le transport avec… —</option></select><button class="btn btn-ghost btn-sm" data-act="grouper">Regrouper</button></div>`}
           </fieldset>
+          <fieldset class="sv-fieldset" style="margin-top:12px">
+            <legend>Mails envoyés depuis le dossier</legend>
+            <div class="sv-mails-head"><span class="sv-sub">${(s.mails || []).length ? `${s.mails.length} mail${s.mails.length > 1 ? 's' : ''}${s.transport.role === 'suiveuse' ? ' (dont ceux de l\'expédition)' : ''}` : 'Aucun mail envoyé pour cette commande.'}</span>
+              <div class="sv-mail-tpls">${(s.mails_disponibles || []).map(m => `<button class="btn btn-ghost btn-sm" data-act="compose" data-template="${m.code}">${esc(m.label)}</button>`).join('')}</div></div>
+            ${(s.mails || []).length ? `<ul class="sv-mails">${s.mails.map(m => `<li><time>${dateTime(m.sent_at)}</time><span><b>${esc(m.label)}</b>${m.nb_pj ? ` · ${m.nb_pj} PJ` : ''}${m.shared ? ' <span class="sv-shared" title="Mail de l\'expédition, porté par la commande porteuse">⇄</span>' : ''}<br><span class="sv-mail-to">${esc(m.sujet)} → ${esc(m.to.join(', '))}${m.cc.length ? ` (cc ${esc(m.cc.join(', '))})` : ''}</span></span><button class="sv-link" data-act="compose" data-template="${m.template}" title="Nouveau mail du même type">renvoyer</button></li>`).join('')}</ul>` : ''}
+          </fieldset>
         </div>
 
         <div class="sv-pane" id="svPane-contacts" ${activePane !== 'contacts' ? 'hidden' : ''}>
@@ -313,6 +327,7 @@
       else if (act === 'degrouper') { e.preventDefault(); if (!confirm('Dégrouper cette commande de l\'expédition ? Elle gardera ses propres champs de transport (vides).')) return; activePane = 'transport'; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/transport/degrouper`, {}), 'Transport dégroupé')); }
       else if (act === 'drivesync') { e.preventDefault(); el.disabled = true; el.textContent = 'Synchronisation…'; try { const r = await run(() => api('POST', `/api/stock/bdc/${id}/drive/sync`, {}), null); toast(r.errors ? `${r.uploaded} envoyé(s), ${r.errors} erreur(s)` : `${r.uploaded} fichier(s) envoyé(s) sur Drive`, r.errors ? 'err' : 'ok'); refresh(r.suivi); } catch { renderDetail(); } }
       else if (act === 'aide') { e.preventDefault(); aide(el.dataset.aide); }
+      else if (act === 'compose') { e.preventDefault(); openCompose(el.dataset.template); }
       else if (act === 'deldoc') { e.preventDefault(); if (!confirm('Supprimer ce document ?')) return; refresh(await run(() => api('DELETE', `/api/stock/bdc/${id}/documents/${el.dataset.id}`), 'Document supprimé')); }
       else if (act === 'addcontact') { e.preventDefault(); box.querySelector('.sv-contacts').insertAdjacentHTML('beforeend', contactRow({ role: 'transitaire' }, true)); }
       else if (act === 'rmcontact') { e.preventDefault(); el.closest('.sv-contact').remove(); }
@@ -367,9 +382,18 @@
       try { const s = await api('GET', `/api/stock/bdc/${id}/suivi`); if (document.activeElement && document.activeElement.id === 'svNotesText') { current = s; return; } refresh(s); } catch { /* silencieux */ }
     }, ms));
   }
-  function aide(code) {
+  async function aide(code) {
     const id = current.bdc.id;
-    if (code === 'comparatif_prix') showPane('lignes');
+    if (code === 'generer_pl_invoice') {
+      toast('Génération du classeur…');
+      try {
+        const r = await run(() => api('POST', `/api/stock/bdc/${id}/documents/generer/pl-invoice`), null);
+        toast(r.manques.length ? `Classeur généré (${r.nb_lignes} lignes) · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku).join(', ')}` : `Classeur généré : ${r.nb_lignes} lignes, ${r.commandes.length} commande(s)`, r.manques.length ? 'err' : 'ok');
+        refresh(r.suivi);
+      } catch { /* toast déjà affiché */ }
+    }
+    else if (MAIL_AIDES.has(code)) openCompose(AIDE[code][1]);
+    else if (code === 'comparatif_prix') showPane('lignes');
     else if (code === 'distributeur') showPane('transport');
     else if (code === 'receptionner') { if (window.openReceptionModal) window.openReceptionModal(id); }
     else if (code === 'commande_distributeur') { history.replaceState(null, '', location.pathname); document.querySelector('#tab-bdc .subtab-btn[data-subtab="distributeurs"]').click(); }
@@ -390,6 +414,63 @@
     route();
   });
 
+  // ---------- Composeur de mail (dans #modal, partagé avec stock.html) ----------
+  async function openCompose(template) {
+    const id = current.bdc.id;
+    const modal = $('modal'), body = $('modalBody'), title = $('modalTitle');
+    if (!modal || !body) { toast('Composeur indisponible', 'err'); return; }
+    const ref = current.bdc.reference || current.bdc.numero;
+    title.textContent = `Mail — ${ref}`;
+    body.innerHTML = '<div class="loading">Préparation du mail…</div>';
+    modal.classList.add('active');
+    let pv;
+    try { pv = await api('GET', `/api/stock/bdc/${id}/mails/preview?template=${encodeURIComponent(template)}`); }
+    catch (e) { body.innerHTML = `<div class="sv-compose-warn err">${esc(e.message)}</div>`; return; }
+    title.textContent = `${pv.label} — ${ref}`;
+    const tacheLabel = pv.tache ? ((current.phases.flatMap(p => p.taches).find(t => t.code === pv.tache) || {}).label || pv.tache) : null;
+    body.innerHTML = `
+      <form class="sv-compose" id="svCompose">
+        ${pv.warnings.length ? `<div class="sv-compose-warn ${pv.configured ? '' : 'err'}">${pv.warnings.map(w => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
+        <div class="sv-compose-row">
+          <label>À<input name="to" value="${esc(pv.to.join(', '))}" placeholder="adresse@exemple.fr, …" required></label>
+          <label>Cc<input name="cc" value="${esc(pv.cc.join(', '))}" placeholder="optionnel"></label>
+        </div>
+        <label>Sujet<input name="subject" value="${esc(pv.subject)}" required></label>
+        <label>Message<textarea name="body">${esc(pv.body)}</textarea></label>
+        <div class="sv-signature">${esc(pv.signature)}</div>
+        <div class="sv-attach">${pv.attachments.length ? `<span class="sv-sub">Pièces jointes (documents du dossier) :</span>` + pv.attachments.map(a => `<label><input type="checkbox" name="doc" value="${a.doc_id}" ${a.selected ? 'checked' : ''}> ${esc(a.nom)} <span class="sv-sub">· ${esc(a.type_label)}${a.shared ? ' ⇄' : ''}</span></label>`).join('') : '<span class="sv-sub">Aucun document dans le dossier : rien à joindre.</span>'}</div>
+        <div class="sv-compose-meta"><span>De <b>${esc(pv.from || '—')}</b></span>${pv.reply_to ? `<span>Réponses vers <b>${esc(pv.reply_to)}</b></span>` : ''}${pv.copie ? `<span>Copie cachée <b>${esc(pv.copie)}</b></span>` : ''}${tacheLabel ? `<span>À l'envoi, coche « <b>${esc(tacheLabel)}</b> »</span>` : ''}</div>
+        <div class="sv-compose-foot"><span class="sv-sub">${pv.lang === 'en' ? 'Rédigé en anglais (fournisseur).' : 'Relis et ajuste avant d\'envoyer.'}</span><span><button type="button" class="btn btn-ghost btn-sm" data-close>Annuler</button> <button type="submit" class="btn btn-primary" ${pv.configured ? '' : 'disabled'}>Envoyer</button></span></div>
+      </form>`;
+    const form = $('svCompose');
+    form.querySelector('[data-close]').addEventListener('click', () => modal.classList.remove('active'));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const split = (v) => String(v || '').split(/[,;\s]+/).filter(Boolean);
+      const payload = { template, to: split(fd.get('to')), cc: split(fd.get('cc')), subject: fd.get('subject'), body: fd.get('body'), doc_ids: fd.getAll('doc').map(Number) };
+      const btn = form.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = 'Envoi…';
+      try {
+        const r = await api('POST', `/api/stock/bdc/${id}/mails/send`, payload);
+        modal.classList.remove('active');
+        toast(`Mail envoyé à ${r.mail.to.join(', ')}${r.mail.attachments ? ` (${r.mail.attachments} PJ)` : ''}`, 'ok');
+        activePane = 'transport';
+        refresh(r.suivi);
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Envoyer'; }
+    });
+  }
+
+  // ---------- Paramètres › Documents & mails ----------
+  async function loadMailsStatus() {
+    const box = $('mailsStatus'); if (!box) return;
+    try {
+      const s = await api('GET', '/api/stock/mails/status');
+      box.innerHTML = s.configured
+        ? `<span class="badge ok">SendGrid prêt</span> expéditeur <b>${esc(s.from)}</b>${s.reply_to ? ` · réponses vers <b>${esc(s.reply_to)}</b>` : ''}${s.copie ? ` · copie cachée <b>${esc(s.copie)}</b>` : ''} · ${s.templates.length} modèles de mail.`
+        : `<b>Envoi désactivé.</b> Variables manquantes sur Railway : <code>${esc(s.missing.join(', '))}</code>. Les aperçus restent disponibles.`;
+    } catch (e) { box.textContent = 'Erreur : ' + e.message; }
+  }
+
   // ---------- Paramètres › Google Drive ----------
   async function loadDriveStatus() {
     const box = $('driveStatus'); if (!box) return;
@@ -405,7 +486,7 @@
   }
   function initDriveSettings() {
     const btn = document.querySelector('nav.tabs button[data-tab="parametres"]');
-    if (btn) btn.addEventListener('click', loadDriveStatus);
+    if (btn) btn.addEventListener('click', () => { loadDriveStatus(); loadMailsStatus(); });
     const dis = $('driveDisconnectBtn');
     if (dis) dis.addEventListener('click', async () => { if (!confirm('Déconnecter Google Drive ? Les fichiers déjà envoyés restent sur Drive.')) return; await run(() => api('POST', '/api/drive/disconnect', {}), 'Google Drive déconnecté'); loadDriveStatus(); });
     const ded = $('driveDedupeBtn');
