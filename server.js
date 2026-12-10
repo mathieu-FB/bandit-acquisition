@@ -31,6 +31,12 @@ cache.init({ dataDir: DATA_DIR });
 stockDb.init();
 const stockSuivi = require('./stock/suivi');
 stockSuivi.init({ docsDir: path.join(DATA_DIR, 'bdc-docs') });
+const stockDrive = require('./stock/drive');
+stockDrive.init({
+  db: cache.getDb(), publicUrl: process.env.PUBLIC_URL || '', authSecret: process.env.AUTH_SECRET || 'bandit',
+  clientId: process.env.GOOGLE_CLIENT_ID || '', clientSecret: process.env.GOOGLE_CLIENT_SECRET || '', rootFolderId: process.env.DRIVE_ROOT_FOLDER_ID || '',
+});
+console.log(`[Drive] ${stockDrive.isConfigured() ? (stockDrive.isConnected() ? 'connecté' : 'configuré, non connecté (Stock › Paramètres › Connecter)') : 'non configuré (' + stockDrive.status().missing.join(', ') + ')'}`);
 margin.init();
 subscribers.init();
 
@@ -6609,6 +6615,41 @@ app.delete('/api/stock/bdc/:id/documents/:docId', (req, res) => {
   try { res.json(stockSuivi.deleteDocument(Number(req.params.id), Number(req.params.docId))); } catch (err) { suiviErr(res, err); }
 });
 
+// ---------- Google Drive (synchro des dossiers de commande) ----------
+app.get('/api/drive/status', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  res.json(stockDrive.status());
+});
+app.get('/api/drive/auth', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  if (!stockDrive.isConfigured()) return res.status(400).json({ error: `Drive non configuré : ${stockDrive.status().missing.join(', ')}` });
+  res.redirect(stockDrive.authUrl());
+});
+// Retour Google : le navigateur porte le cookie admin, le state signé protège du CSRF.
+app.get('/api/drive/callback', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  if (req.query.error) return res.status(400).send(`Connexion Google refusée : ${String(req.query.error)}`);
+  try {
+    const r = await stockDrive.handleCallback({ code: String(req.query.code || ''), state: String(req.query.state || '') });
+    stockDrive.syncPending().catch(e => console.error('[Drive] syncPending après connexion:', e.message));
+    res.redirect(`/stock.html#parametres?drive=ok${r.email ? '&email=' + encodeURIComponent(r.email) : ''}`);
+  } catch (e) {
+    console.error('[Drive] callback:', e.message);
+    res.status(400).send(`Connexion Google impossible : ${e.message}`);
+  }
+});
+app.post('/api/drive/disconnect', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  stockDrive.disconnect();
+  res.json({ ok: true });
+});
+app.post('/api/stock/bdc/:id/drive/sync', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  if (!stockDrive.isConnected()) return res.status(400).json({ error: 'Google Drive non connecté (Stock › Paramètres)' });
+  try { const r = await stockDrive.syncBdc(Number(req.params.id)); res.json({ ...r, suivi: stockSuivi.getSuivi(Number(req.params.id)) }); }
+  catch (err) { res.status(/introuvable/.test(err.message) ? 404 : 502).json({ error: err.message }); }
+});
+
 // Overrides d'un SKU (fournisseur par défaut, MOQ, colisage, lead time, couverture, actif).
 // Clé absente = inchangée ; clé à null = effacée (sémantique de updateReferentielOverrides).
 app.put('/api/stock/referentiel/:sku/overrides', (req, res) => {
@@ -8545,6 +8586,8 @@ if (margin.countOrders() === 0) setTimeout(async () => {
 }, 20000);
 // Pub Amazon : relevé des rapports en attente toutes les 2 min, demande pour le mois courant toutes les 2 h, clôture du mois précédent le 2 et le 5
 cron.schedule('*/2 * * * *', () => pollAmazonAdReports());
+// Drive : retente les dossiers/documents non synchronisés toutes les 10 min
+cron.schedule('*/10 * * * *', () => stockDrive.syncPending().catch(e => console.error('[Drive] syncPending:', e.message)));
 cron.schedule('40 */2 * * *', () => { if (isAmazonAdsConfigured()) refreshAmazonAdSpend(); });
 cron.schedule('50 5 2,5 * *', () => { if (!isAmazonAdsConfigured()) return; const d = new Date(); d.setDate(0); refreshAmazonAdSpendMonth(formatDate(d).slice(0, 7)).catch(e => console.error('[Amazon Ads] mois précédent:', e.message)); });
 // Flux live : rafraîchit les 2 derniers jours toutes les 3 minutes (nouvelles commandes → événements)

@@ -111,7 +111,10 @@
   }
 
   function docChip(d) {
-    return `<span class="sv-file"><a href="/api/stock/bdc/${current.bdc.id}/documents/${d.id}" target="_blank" rel="noopener" title="${esc(d.nom)} · ${dateTime(d.uploaded_at)}">${esc(d.nom)}</a><button class="sv-x" data-act="deldoc" data-id="${d.id}" title="Supprimer">×</button></span>`;
+    const dr = current.drive || {};
+    const cloud = !dr.connected ? '' : d.drive_file_id ? `<a class="sv-cloud ok" href="${esc(d.drive_url || dr.folder_url || '#')}" target="_blank" rel="noopener" title="Sur Drive · ${dateTime(d.drive_synced_at || d.uploaded_at)}">☁</a>`
+      : d.drive_error ? `<span class="sv-cloud err" title="Drive : ${esc(d.drive_error)}">☁</span>` : `<span class="sv-cloud wait" title="Envoi vers Drive en attente">☁</span>`;
+    return `<span class="sv-file"><a href="/api/stock/bdc/${current.bdc.id}/documents/${d.id}" target="_blank" rel="noopener" title="${esc(d.nom)} · ${dateTime(d.uploaded_at)}">${esc(d.nom)}</a>${cloud}<button class="sv-x" data-act="deldoc" data-id="${d.id}" title="Supprimer">×</button></span>`;
   }
   function tacheRow(t) {
     const docs = t.doc ? current.documents.filter(d => d.type === t.doc) : [];
@@ -161,6 +164,7 @@
           <div class="sv-head-actions">
             <a class="btn btn-ghost btn-sm" href="#suivi">← Liste</a>
             ${b.drive_url ? `<a class="btn btn-ghost btn-sm" href="${esc(b.drive_url)}" target="_blank" rel="noopener">Drive ↗</a>` : ''}
+            ${s.drive && s.drive.connected && b.reference && (s.drive.pending || s.drive.errors || !b.drive_folder_id) ? `<button class="btn btn-ghost btn-sm" data-act="drivesync" title="${s.drive.errors ? s.drive.errors + ' fichier(s) en erreur' : (s.drive.pending || 0) + ' fichier(s) en attente'}">Synchroniser Drive${s.drive.errors ? ' ⚠' : ''}</button>` : ''}
             ${b.statut !== 'brouillon' ? `<button class="btn btn-ghost btn-sm" data-act="excel">Excel</button>` : ''}
             ${['transit', 'reception'].includes(s.phase) ? `<button class="btn btn-ghost btn-sm" data-act="aide" data-aide="receptionner">Réceptionner</button>` : ''}
             ${s.phase === 'reception' && act && act.code !== 'archiver' ? `<button class="btn btn-ghost btn-sm" data-act="archiver">Archiver</button>` : ''}
@@ -284,6 +288,7 @@
       else if (act === 'valider') { e.preventDefault(); if (current.prix.nb_alertes && !confirm(`${current.prix.nb_alertes} ligne(s) avec un écart de prix. Valider quand même ?`)) return; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/valider`, { force: false }), 'Commande validée')); }
       else if (act === 'archiver') { e.preventDefault(); if (!confirm('Archiver cette commande ? Elle sortira des commandes en cours.')) return; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/archiver`, {}), 'Commande archivée')); }
       else if (act === 'excel') { e.preventDefault(); if (window.downloadBdcXlsx) window.downloadBdcXlsx(id); }
+      else if (act === 'drivesync') { e.preventDefault(); el.disabled = true; el.textContent = 'Synchronisation…'; try { const r = await run(() => api('POST', `/api/stock/bdc/${id}/drive/sync`, {}), null); toast(r.errors ? `${r.uploaded} envoyé(s), ${r.errors} erreur(s)` : `${r.uploaded} fichier(s) envoyé(s) sur Drive`, r.errors ? 'err' : 'ok'); refresh(r.suivi); } catch { renderDetail(); } }
       else if (act === 'aide') { e.preventDefault(); aide(el.dataset.aide); }
       else if (act === 'deldoc') { e.preventDefault(); if (!confirm('Supprimer ce document ?')) return; refresh(await run(() => api('DELETE', `/api/stock/bdc/${id}/documents/${el.dataset.id}`), 'Document supprimé')); }
       else if (act === 'addcontact') { e.preventDefault(); box.querySelector('.sv-contacts').insertAdjacentHTML('beforeend', contactRow({ role: 'transitaire' }, true)); }
@@ -337,6 +342,34 @@
     if (r) r.addEventListener('click', loadList);
     const tabBtn = document.querySelector('nav.tabs button[data-tab="bdc"]');
     if (tabBtn) tabBtn.addEventListener('click', () => { const sec = $('subtab-suivi'); if (sec && !sec.hidden && !listCache.length) loadList(); });
+    initDriveSettings();
     route();
   });
+
+  // ---------- Paramètres › Google Drive ----------
+  async function loadDriveStatus() {
+    const box = $('driveStatus'); if (!box) return;
+    try {
+      const s = await api('GET', '/api/drive/status');
+      $('driveConnectBtn').hidden = !(s.configured && !s.connected);
+      $('driveDisconnectBtn').hidden = !s.connected;
+      if (!s.configured) box.innerHTML = `<b>Non configuré.</b> Variables manquantes sur Railway : <code>${esc(s.missing.join(', '))}</code>.`;
+      else if (!s.connected) box.innerHTML = `Configuré, <b>pas encore connecté</b>. Clique sur « Connecter Google Drive » (compte Workspace french-bandit.com). Dossier racine : <a href="${esc(s.root_folder_url)}" target="_blank" rel="noopener">ouvrir ↗</a>${s.last_error ? `<div class="sv-sub" style="color:var(--red)">Dernière erreur : ${esc(s.last_error)}</div>` : ''}`;
+      else box.innerHTML = `<span class="badge ok">Connecté</span> en tant que <b>${esc(s.email || '?')}</b> depuis le ${dateFr(dateInput(s.connected_at))}. Dossier racine : <a href="${esc(s.root_folder_url)}" target="_blank" rel="noopener">ouvrir ↗</a>${s.last_error ? `<div class="sv-sub" style="color:var(--red);margin-top:6px">Dernière erreur Drive : ${esc(s.last_error)}</div>` : ''}`;
+    } catch (e) { box.textContent = 'Erreur : ' + e.message; }
+  }
+  function initDriveSettings() {
+    const btn = document.querySelector('nav.tabs button[data-tab="parametres"]');
+    if (btn) btn.addEventListener('click', loadDriveStatus);
+    const dis = $('driveDisconnectBtn');
+    if (dis) dis.addEventListener('click', async () => { if (!confirm('Déconnecter Google Drive ? Les fichiers déjà envoyés restent sur Drive.')) return; await run(() => api('POST', '/api/drive/disconnect', {}), 'Google Drive déconnecté'); loadDriveStatus(); });
+    // Retour de Google : #parametres?drive=ok → ouvre l'onglet Paramètres et affiche l'état.
+    if (location.hash.startsWith('#parametres')) {
+      const ok = /drive=ok/.test(location.hash);
+      history.replaceState(null, '', location.pathname);
+      if (btn) btn.click();
+      loadDriveStatus();
+      if (ok) toast('Google Drive connecté', 'ok');
+    }
+  }
 })();

@@ -398,6 +398,14 @@ function register(app, { port, apiKey, db }) {
       async (args) => needConfirm(args) || okw(await post(`/api/stock/bdc/${args.id}/archiver`, { force: !!args.force }), `BDC #${args.id} archivé`),
       { write: true });
 
+    tool('drive_status', 'État de la connexion Google Drive (synchro des dossiers de commande) : configuré, connecté, compte, dossier racine, dernière erreur.', {},
+      () => get('/api/drive/status'));
+
+    tool('stock_bdc_drive_sync', 'Force la synchronisation Drive d\'une commande validée : crée le dossier FOURNISSEUR/COMMANDES/AAAA-MM-DD - REF si besoin et envoie les documents non encore synchronisés.',
+      { id: z.number().int() },
+      async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/drive/sync`, {}); return okw({ folder_url: r.folder_url, uploaded: r.uploaded, errors: r.errors, skipped: r.skipped }, `BDC #${id} drive sync : ${r.uploaded || 0} envoyé(s), ${r.errors || 0} erreur(s)`); },
+      { write: true });
+
     // ==================== HORS STOCK — ÉCRITURE ====================
     tool('params_set', 'Modifie des paramètres de marge (clés : ecom_target_pct, amazon_target_pct, amazon_fee_pct, amazon_ship_per_unit, b2b_target_pct, b2b_ship_pct, shipping_surcharge_pct, packaging_per_order, marketing_includes_freelance, cost_fallback_default…). Renvoie le diff.',
       { params: z.record(z.number()) },

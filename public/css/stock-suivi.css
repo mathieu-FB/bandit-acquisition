@@ -161,6 +161,16 @@
 .sv-kind.document { background: var(--info-bg); color: var(--info); }
 .sv-kind.archive { background: var(--charbon); color: #fff; }
 
+/* ---- Drive ---- */
+.sv-cloud { font-size: 12px; line-height: 1; text-decoration: none; padding: 0 2px; }
+.sv-cloud.ok { color: var(--green); }
+.sv-cloud.wait { color: var(--text-muted); animation: sv-pulse 1.6s ease-in-out infinite; }
+.sv-cloud.err { color: var(--red); }
+@keyframes sv-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.sv-drive-status { font-size: 13px; line-height: 1.6; }
+.sv-drive-status code { font-family: var(--mono); font-size: 12px; background: var(--paper); padding: 1px 5px; }
+.sv-drive-status a { color: var(--charbon); font-weight: 700; }
+
 /* ---- Toast ---- */
 .sv-toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); background: var(--charbon); color: #fff; padding: 10px 16px; font: 700 13px var(--body); opacity: 0; pointer-events: none; transition: all .2s var(--ease); z-index: 60; }
 .sv-toast.show { opacity: 1; transform: translate(-50%, 0); }
