@@ -33,6 +33,8 @@ const stockSuivi = require('./stock/suivi');
 stockSuivi.init({ docsDir: path.join(DATA_DIR, 'bdc-docs') });
 const stockDrive = require('./stock/drive');
 const stockMails = require('./stock/mails');
+const stockB2bDrafts = require('./stock/b2b-drafts');
+stockB2bDrafts.init(); // sorties B2B depuis les drafts Shopify (colonnes source sur les commandes distributeur)
 stockDrive.init({
   db: cache.getDb(), publicUrl: process.env.PUBLIC_URL || '', authSecret: process.env.AUTH_SECRET || 'bandit',
   clientId: process.env.GOOGLE_CLIENT_ID || '', clientSecret: process.env.GOOGLE_CLIENT_SECRET || '', rootFolderId: process.env.DRIVE_ROOT_FOLDER_ID || '',
@@ -5560,6 +5562,14 @@ cron.schedule('0 8 * * 1-6', async () => {
   }
 }, { timezone: 'Europe/Paris' });
 
+// Sorties B2B : synchro des drafts Shopify B2B ouverts toutes les 2 h (le moteur lit les commandes distributeur).
+cron.schedule('25 */2 * * *', async () => {
+  try {
+    const r = await stockB2bDrafts.sync();
+    console.log(`[Cron] Drafts B2B Shopify : ${r.ok ? `${r.b2b} B2B / ${r.fetched} ouverts — +${r.created} ~${r.updated} livrées ${r.livrees} annulées ${r.annulees}` : r.reason}`);
+  } catch (err) { console.error('[Cron] Drafts B2B Shopify:', err.message); }
+}, { timezone: 'Europe/Paris' });
+
 // Digest des points bloquants sur les commandes fournisseurs (seulement s'il y en a).
 cron.schedule('45 7 * * 1-6', async () => {
   try {
@@ -6638,6 +6648,15 @@ app.post('/api/stock/bdc/:id/mails/send', async (req, res) => {
   if (!requireAdmin(req, res)) return;
   try { res.json(await stockMails.send(Number(req.params.id), req.body || {})); }
   catch (err) { res.status(/introuvable|inconnu/.test(err.message) ? 404 : /SendGrid|destinataire|vide/.test(err.message) ? 400 : 502).json({ error: err.message }); }
+});
+// Sorties B2B : drafts Shopify B2B ouverts → commandes distributeur « à livrer » (lues par le moteur)
+app.get('/api/stock/b2b-drafts/status', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockB2bDrafts.status()); } catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.post('/api/stock/b2b-drafts/sync', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(await stockB2bDrafts.sync({ dryRun: req.query.dry === '1' })); } catch (err) { res.status(502).json({ error: err.message }); }
 });
 // Digest des points bloquants (dry-run par défaut ; send=1 pour envoyer)
 app.post('/api/stock/suivi/digest', async (req, res) => {

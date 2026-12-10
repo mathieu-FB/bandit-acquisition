@@ -11,7 +11,7 @@
   const dateInput = (ms) => ms ? new Date(ms).toISOString().slice(0, 10) : '';
   const dateTime = (ms) => new Date(ms).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   const timeFr = (ms) => new Date(ms).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-  const SUBTABS = ['suivi', 'suivi-detail', 'nouveau', 'en-cours', 'historique', 'distributeurs', 'assignations'];
+  const SUBTABS = ['suivi', 'suivi-detail', 'nouveau', 'en-cours', 'historique', 'assignations'];
   const AIDE = { comparatif_prix: ['Voir les prix', 'lignes'], commande_distributeur: ['Commandes distributeur', null], receptionner: ['Saisir la réception', null], valider: ['Valider la commande', null], archiver: ['Archiver', null] };
   const CHAMP_LABELS = { acompte_montant: 'montant', acompte_date: 'date', complement_montant: 'montant', complement_date: 'date', numero_reception_vs: 'n° de réception', mode_transport: 'mode', date_eta: 'ETA', distributeur_numero: 'n° de commande ELVETIS' };
   AIDE.distributeur = ['Renseigner la commande ELVETIS', 'transport'];
@@ -485,6 +485,32 @@
     } catch (e) { box.textContent = 'Erreur : ' + e.message; }
   }
 
+  // ---------- Paramètres › Sorties B2B (drafts Shopify) ----------
+  async function loadB2bDraftsStatus() {
+    const box = $('b2bDraftsStatus'); if (!box) return;
+    try {
+      const s = await api('GET', '/api/stock/b2b-drafts/status');
+      if (!s.configured) { box.innerHTML = '<b>Shopify non configuré</b> : la synchro des drafts est inactive.'; return; }
+      const last = s.last ? `Dernière synchro ${dateTime(s.last.at)} : ${s.last.b2b} draft(s) B2B sur ${s.last.fetched} ouvert(s) · +${s.last.created} créée(s), ${s.last.updated} mise(s) à jour, ${s.last.livrees} livrée(s), ${s.last.annulees} annulée(s)${s.last.skipped ? `, ${s.last.skipped} ligne(s) sans SKU ignorée(s)` : ''}.` : 'Aucune synchro encore effectuée (automatique toutes les 2 h).';
+      const rows = s.a_livrer.length ? `<table class="sv-table" style="margin-top:10px"><thead><tr><th>Draft</th><th>Client B2B</th><th>Reçu le</th><th>Livraison prévue</th><th class="num">Lignes</th><th class="num">Pièces restantes</th></tr></thead><tbody>${s.a_livrer.map(c => `<tr><td><b>${esc(c.numero_externe || c.numero_interne)}</b> <span class="sv-sub">${esc(c.numero_interne)}</span></td><td>${esc(c.distributeur_nom)}</td><td>${dateFr(dateInput(c.date_reception_commande))}</td><td>${dateFr(dateInput(c.date_livraison_prevue))}</td><td class="num">${c.nb_lignes}</td><td class="num">${c.qte_restante}</td></tr>`).join('')}</tbody></table>` : '<div class="sv-sub" style="margin-top:6px">Aucun draft B2B ouvert : pas de sortie B2B planifiée.</div>';
+      box.innerHTML = `${last}${s.manuelles_a_livrer ? `<div class="sv-sub" style="margin-top:4px">${s.manuelles_a_livrer} commande(s) distributeur saisie(s) à la main encore « à livrer » (hors Shopify).</div>` : ''}${rows}`;
+    } catch (e) { box.textContent = 'Erreur : ' + e.message; }
+  }
+  function initB2bDrafts() {
+    const run2 = async (btn, dry) => {
+      const label = btn.textContent; btn.disabled = true; btn.textContent = dry ? 'Simulation…' : 'Synchronisation…';
+      try {
+        const r = await run(() => api('POST', `/api/stock/b2b-drafts/sync${dry ? '?dry=1' : ''}`, {}), null);
+        if (!r.ok) toast(r.reason, 'err');
+        else toast(`${dry ? 'Simulation' : 'Synchro'} : ${r.b2b} draft(s) B2B · +${r.created} ~${r.updated} livrée(s) ${r.livrees} annulée(s) ${r.annulees}${r.details.length ? ' — ' + r.details.slice(0, 4).map(d => `${d.draft} ${d.action}`).join(', ') : ''}`, r.ok ? 'ok' : 'err');
+      } catch { /* toast déjà affiché */ }
+      btn.disabled = false; btn.textContent = label; loadB2bDraftsStatus();
+    };
+    const d = $('b2bDraftsDryBtn'), s = $('b2bDraftsSyncBtn');
+    if (d) d.addEventListener('click', () => run2(d, true));
+    if (s) s.addEventListener('click', () => run2(s, false));
+  }
+
   // ---------- Paramètres › Google Drive ----------
   async function loadDriveStatus() {
     const box = $('driveStatus'); if (!box) return;
@@ -500,7 +526,8 @@
   }
   function initDriveSettings() {
     const btn = document.querySelector('nav.tabs button[data-tab="parametres"]');
-    if (btn) btn.addEventListener('click', () => { loadDriveStatus(); loadMailsStatus(); });
+    if (btn) btn.addEventListener('click', () => { loadDriveStatus(); loadMailsStatus(); loadB2bDraftsStatus(); });
+    initB2bDrafts();
     const dis = $('driveDisconnectBtn');
     if (dis) dis.addEventListener('click', async () => { if (!confirm('Déconnecter Google Drive ? Les fichiers déjà envoyés restent sur Drive.')) return; await run(() => api('POST', '/api/drive/disconnect', {}), 'Google Drive déconnecté'); loadDriveStatus(); });
     const ded = $('driveDedupeBtn');

@@ -296,27 +296,6 @@
         <div id="bdcHistoContent" class="loading">Chargement…</div>
       </section>
 
-      <!-- Commandes distributeurs (que Bandit REÇOIT de ses distributeurs B2B) -->
-      <section id="subtab-distributeurs" hidden>
-        <div class="notice">
-          <strong>Commandes distributeurs</strong> — Commandes B2B que Bandit reçoit (ELVETIS, Zooplus, etc). Les qtés SORTENT du stock à la date de livraison prévue et augmentent automatiquement les besoins en réappro. Une commande peut contenir des SKU de plusieurs fournisseurs.
-        </div>
-        <div class="filters">
-          <input type="search" id="cdSearchInput" placeholder="Rechercher n° ou distributeur…">
-          <span class="filter-label">Statut</span>
-          <select id="cdStatutFilter">
-            <option value="a_livrer">À livrer (actives)</option>
-            <option value="a_livrer,livree,annulee">Toutes</option>
-            <option value="livree">Livrées</option>
-            <option value="annulee">Annulées</option>
-          </select>
-          <button class="reset-btn" id="btnReloadCd">Actualiser</button>
-          <button id="btnImportCd" class="btn btn-primary btn-sm" style="margin-left:auto;">Importer une commande (CSV)</button>
-          <input type="file" id="importCsvFournInput" accept=".csv" hidden>
-        </div>
-        <div id="cdContent" class="loading">Chargement…</div>
-      </section>
-
       <!-- Assignations SKU -->
       <section id="subtab-assignations" hidden>
         <div class="filters">
@@ -394,6 +373,27 @@
             <label style="grid-column:span 2;">Signature des mails <textarea data-param="mail_signature" rows="3" style="width:100%;box-sizing:border-box;" placeholder="Mathieu&#10;French Bandit · +33 …"></textarea></label>
           </div>
           <div class="sv-sub" style="margin-top:10px;">L'adresse de livraison VS (Deliver to) est celle de la carte 1 ci-dessous. Enregistre avec le bouton « Sauvegarder » de la carte 1.</div>
+        </div>
+      </div>
+
+      <!-- 0c. Sorties B2B (drafts Shopify) -->
+      <div class="group" id="b2bDraftsCard">
+        <div class="group-header">
+          <div>
+            <div class="name">0c. Sorties B2B — drafts Shopify</div>
+            <div class="stats">Les commandes provisoires Shopify taguées <code>b2b</code> (draft ou client) sont des sorties de stock fermes : le moteur les ajoute à la demande jusqu'à la livraison prévue. Synchro automatique toutes les 2 h ; un draft complété devient « livrée », un draft supprimé « annulée ».</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="action-btn" id="b2bDraftsDryBtn" title="Montre ce qui changerait sans rien modifier">Simuler</button>
+            <button class="action-btn" id="b2bDraftsSyncBtn">Synchroniser maintenant</button>
+          </div>
+        </div>
+        <div style="padding:14px 18px;">
+          <div id="b2bDraftsStatus" class="sv-drive-status">Chargement…</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;">
+            <label>Délai de livraison par défaut (jours après le draft) <input type="number" min="1" data-param="b2b_draft_delai_j" placeholder="15"></label>
+          </div>
+          <div class="sv-sub" style="margin-top:8px;">Enregistre le délai avec le bouton « Sauvegarder » de la carte 1.</div>
         </div>
       </div>
 
@@ -1097,7 +1097,7 @@
         document.querySelectorAll('#tab-bdc .subtab-btn').forEach(x => x.classList.remove('active'));
         b.classList.add('active');
         const sub = b.dataset.subtab;
-        ['suivi', 'suivi-detail', 'nouveau', 'en-cours', 'historique', 'distributeurs', 'assignations'].forEach(t => {
+        ['suivi', 'suivi-detail', 'nouveau', 'en-cours', 'historique', 'assignations'].forEach(t => {
           const el = document.getElementById(`subtab-${t}`);
           if (el) el.hidden = (t !== sub);
         });
@@ -1106,7 +1106,6 @@
         if (sub === 'en-cours') loadBdcEnCours();
         if (sub === 'historique') loadBdcHistorique();
         if (sub === 'nouveau') loadFournisseurs();
-        if (sub === 'distributeurs') loadCommandesDistributeur();
         if (sub === 'assignations') loadAssignations();
       });
     });
@@ -1495,236 +1494,6 @@
         });
       }
       return lines;
-    }
-
-    // Import CSV commande distributeur (bouton dans sous-onglet Commandes distributeurs)
-    document.getElementById('btnImportCd').addEventListener('click', () => {
-      document.getElementById('importCsvFournInput').click();
-    });
-    document.getElementById('importCsvFournInput').addEventListener('change', async e => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const fd = new FormData();
-      fd.append('csv', file);
-      const res = await fetch('/api/stock/bdc/parse-csv-fournisseur', { method: 'POST', body: fd, credentials: 'same-origin' });
-      const data = await res.json();
-      e.target.value = '';
-      if (!res.ok) { alert(`Erreur parse CSV: ${data.error}`); return; }
-      openCsvDistributeurPreviewModal(data, file.name);
-    });
-
-    function openCsvDistributeurPreviewModal(data, fileName) {
-      const modal = document.getElementById('modal');
-      const body = document.getElementById('modalBody');
-      document.getElementById('modalTitle').textContent = `Import commande distributeur — ${fileName}`;
-      modal.classList.add('active');
-
-      // Stock coverage : couleur selon le % couvert (rouge < 50, orange < 100, vert = 100)
-      const covColor = (pct) => pct >= 100 ? '#1E8E5A' : pct >= 50 ? '#B45309' : '#E32C2B';
-
-      const rows = data.rows.map((r) => {
-        const covered = r.in_referentiel ? (r.stock_couverture_qte || 0) : 0;
-        const pct = r.in_referentiel ? (r.stock_couverture_pct || 0) : 0;
-        const shortfall = r.in_referentiel ? Math.max(0, r.qte_commandee - covered) : 0;
-        return `
-        <tr style="${r.in_referentiel ? '' : 'background:#FDE7E7;'}">
-          <td style="font-family:monospace;font-size:12px;">${escapeHtml(r.sku)}</td>
-          <td style="font-size:12px;">${escapeHtml(r.nom_ref || r.nom_csv || '—')}</td>
-          <td style="text-align:right;font-variant-numeric:tabular-nums;">${r.qte_commandee}</td>
-          <td style="text-align:right;font-variant-numeric:tabular-nums;">${r.in_referentiel ? fmtInt(r.stock_actuel || 0) : '—'}</td>
-          <td style="text-align:right;">
-            ${r.in_referentiel
-              ? `<span style="color:${covColor(pct)};font-weight:600;">${pct}%</span><div style="font-size:10px;color:var(--muted);">${fmtInt(covered)}/${fmtInt(r.qte_commandee)}${shortfall > 0 ? ` · <strong style="color:#E32C2B;">manque ${fmtInt(shortfall)}</strong>` : ''}</div>`
-              : '<span class="badge rupture">Inconnu</span>'
-            }
-          </td>
-          <td style="font-size:11px;color:var(--muted);">${escapeHtml(r.fournisseur_defaut_nom || '—')}</td>
-        </tr>`;
-      }).join('');
-
-      const cov = data.stock_coverage || {};
-      const globalCovColor = covColor(cov.pct_qte || 0);
-      const metrics = [
-        { l: 'Distributeur détecté', v: data.fournisseur_nom || '<em>?</em>' },
-        { l: 'N° cmd distributeur', v: data.numero_commande || '<em>—</em>' },
-        { l: 'Lignes / SKU reconnus', v: `${data.rows_count} · <strong>${data.matched_count} OK</strong>` },
-        { l: 'Total qté demandée', v: fmtInt(cov.total_qte || 0) },
-        { l: 'Couverture stock (qté)', v: `<span style="color:${globalCovColor};font-weight:600;">${cov.pct_qte || 0}%</span> <span style="font-size:11px;color:var(--muted);">${fmtInt(cov.couvert_qte || 0)}/${fmtInt(cov.total_qte || 0)} u</span>` },
-        { l: 'Couverture stock (valeur)', v: `<span style="color:${covColor(cov.pct_val || 0)};font-weight:600;">${cov.pct_val || 0}%</span> <span style="font-size:11px;color:var(--muted);">${fmtEur(cov.couvert_val || 0)} / ${fmtEur(cov.total_val || 0)}</span>` },
-      ];
-
-      const warningsBlock = (data.warnings || []).length > 0
-        ? `<div style="background:#FEF3C7;padding:10px;margin-bottom:12px;font-size:12px;">
-            <strong>⚠ ${data.warnings.length} warning(s)</strong>
-            <ul style="margin:6px 0 0 20px;padding:0;">${data.warnings.slice(0, 5).map(w => `<li>${escapeHtml(w)}</li>`).join('')}</ul>
-            ${data.warnings.length > 5 ? `<div style="margin-top:4px;color:var(--muted);">+ ${data.warnings.length - 5} autres...</div>` : ''}
-          </div>` : '';
-
-      // Regroupe les lignes par fournisseur_defaut_id → un bouton "Créer BDC" par fournisseur
-      const byFournisseur = {};
-      for (const r of data.rows) {
-        if (!r.in_referentiel || !r.fournisseur_defaut_id) continue;
-        const key = r.fournisseur_defaut_id;
-        if (!byFournisseur[key]) byFournisseur[key] = { id: key, nom: r.fournisseur_defaut_nom, lignes: [], totalQte: 0, totalVal: 0 };
-        byFournisseur[key].lignes.push(r);
-        byFournisseur[key].totalQte += r.qte_commandee;
-        byFournisseur[key].totalVal += r.qte_commandee * (r.pa_vs || 0);
-      }
-      const fournisseursList = Object.values(byFournisseur).sort((a, b) => (a.nom || '').localeCompare(b.nom || ''));
-      const unassigned = data.rows.filter(r => r.in_referentiel && !r.fournisseur_defaut_id);
-      const bdcButtons = fournisseursList.map(f => `
-        <button class="btn-create-bdc-integral" data-fid="${f.id}"
-          style="background:var(--primary);color:#fff;border:none;padding:6px 12px;font-size:12px;cursor:pointer;margin:2px 4px 2px 0;">
-          🚚 Créer BDC ${escapeHtml(f.nom)} <span style="opacity:0.7;">(${f.lignes.length} SKU · ${fmtInt(f.totalQte)} u · ${fmtEur(f.totalVal)})</span>
-        </button>
-      `).join('');
-      const unassignedWarn = unassigned.length > 0
-        ? `<div style="font-size:11px;color:#E32C2B;margin-top:6px;">⚠ ${unassigned.length} SKU sans fournisseur assigné — ignorés dans les BDC ci-dessus.</div>`
-        : '';
-
-      const dtDefaut = new Date(Date.now() + 21 * 86400 * 1000).toISOString().slice(0, 10);
-      const stockDataAttr = escapeAttr(JSON.stringify(data));
-      body.innerHTML = `
-        <div style="background:#FEF3C7;padding:12px;margin-bottom:14px;font-size:13px;">
-          <strong>ℹ️ Commande DISTRIBUTEUR</strong> — cette qté va <strong>SORTIR</strong> du stock à la date de livraison prévue. Le moteur ajustera automatiquement les propositions de commande fournisseur en conséquence.
-        </div>
-        <div class="metrics">${metrics.map(m => `<div class="metric"><div class="lbl">${m.l}</div><div class="val">${m.v}</div></div>`).join('')}</div>
-        ${warningsBlock}
-
-        <h4>Lignes à livrer (${data.rows_count}) — couverture stock immédiate</h4>
-        <table class="forecast-table">
-          <thead>
-            <tr>
-              <th>SKU</th>
-              <th>Nom</th>
-              <th style="text-align:right;">Qté demandée</th>
-              <th style="text-align:right;">Stock actuel</th>
-              <th style="text-align:right;">Couverture</th>
-              <th>Fournisseur défaut</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-
-        <div style="margin-top:16px;background:#F4F4F0;padding:12px;border:1px solid var(--border);">
-          <div style="font-size:12px;font-weight:600;margin-bottom:8px;">Options de création</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-            <label>Nom distributeur (éditable) <input type="text" id="csvDistribNom" value="${escapeAttr(data.fournisseur_nom || '')}"></label>
-            <label>Date livraison prévue <input type="date" id="csvDistribLivDate" value="${dtDefaut}"></label>
-          </div>
-          <label style="margin-top:8px;display:block;">Notes <input type="text" id="csvDistribNotes" value="${escapeAttr(data.numero_commande ? `Import CSV — n° distributeur : ${data.numero_commande}` : 'Import CSV distributeur')}"></label>
-        </div>
-
-        <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;">
-          <button onclick='confirmCsvDistributeurImport(${stockDataAttr})' style="background:#B45309;">1️⃣ Créer commande distributeur (statut à livrer)</button>
-          <button class="action-btn" onclick="document.getElementById('modal').classList.remove('active')">Annuler</button>
-        </div>
-
-        ${fournisseursList.length > 0 ? `
-          <div style="margin-top:20px;padding:14px;background:#DBEAFE;border:1px solid #DBEAFE;">
-            <div style="font-weight:600;font-size:13px;margin-bottom:4px;">2️⃣ Créer BDC fournisseur intégral (facultatif)</div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">
-              Pour livraison directe fournisseur → distributeur (drop-shipping). Le BDC couvrira <strong>100% des qtés du BDC distributeur</strong> — sans soustraire ton stock actuel. Un BDC par fournisseur défaut. Tu ajusteras dans le formulaire Nouvelle commande.
-            </div>
-            <div>${bdcButtons}</div>
-            ${unassignedWarn}
-          </div>
-        ` : ''}
-
-        <p style="margin-top:12px;font-size:11px;color:var(--muted);">Les SKU inconnus du référentiel (en rouge) seront rejetés à la création.</p>`;
-
-      // Bind les boutons "Créer BDC intégral fournisseur"
-      body.querySelectorAll('.btn-create-bdc-integral').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const fid = Number(btn.dataset.fid);
-          const grp = fournisseursList.find(g => g.id === fid);
-          if (!grp) return;
-          startBdcIntegral(grp, data);
-        });
-      });
-    }
-
-    // Pré-remplit la Nouvelle commande fournisseur avec les lignes du BDC distributeur
-    // (qte = qte du distributeur, SANS soustraire le stock actuel — livraison directe).
-    async function startBdcIntegral(grp, distribData) {
-      document.getElementById('modal').classList.remove('active');
-      // Switch tabs : main → bdc, sub → nouveau
-      const mainTab = document.querySelector('nav.tabs button[data-tab="bdc"]');
-      if (mainTab) mainTab.click();
-      const subTab = document.querySelector('#tab-bdc .subtab-btn[data-subtab="nouveau"]');
-      if (subTab) subTab.click();
-      // Attendre que le select fournisseur soit peuplé
-      const sel = document.getElementById('newBdcFournisseur');
-      for (let i = 0; i < 30 && sel.options.length <= 1; i++) {
-        await new Promise(r => setTimeout(r, 50));
-      }
-      sel.value = String(grp.id);
-      sel.dispatchEvent(new Event('change'));
-      // Reset + prefill
-      NEW_BDC_LINES.length = 0;
-      for (const l of grp.lignes) {
-        NEW_BDC_LINES.push({
-          sku: l.sku,
-          nom_court: l.nom_ref || l.nom_csv || '',
-          qte_commandee: l.qte_commandee,
-          pa_unitaire: l.pa_vs || 0,
-        });
-      }
-      renderNewBdcLines();
-      // Nom + notes auto
-      const distribNom = distribData.fournisseur_nom || 'distributeur';
-      const numExt = distribData.numero_commande ? ` #${distribData.numero_commande}` : '';
-      const today = new Date().toLocaleDateString('fr-FR');
-      document.getElementById('newBdcNom').value = `Drop-ship ${distribNom}${numExt}`;
-      document.getElementById('newBdcNotes').value = `Livraison directe fournisseur → ${distribNom} · BDC distributeur${numExt} · Créé le ${today}`;
-      if (typeof recomputeEtaFromLines === 'function') recomputeEtaFromLines();
-      document.getElementById('newBdcLignesCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-
-    async function confirmCsvDistributeurImport(parsedData) {
-      const distribNom = document.getElementById('csvDistribNom').value.trim();
-      if (!distribNom) { alert('Nom distributeur requis'); return; }
-      const livDate = document.getElementById('csvDistribLivDate').value;
-      const notes = document.getElementById('csvDistribNotes').value.trim();
-      const validLignes = parsedData.rows.filter(r => r.in_referentiel).map(r => ({
-        sku: r.sku,
-        qte_commandee: r.qte_commandee,
-        pv_unitaire: null,
-      }));
-      if (validLignes.length === 0) { alert('Aucune ligne valide à créer.'); return; }
-      const payload = {
-        distributeur_nom: distribNom,
-        numero_externe: parsedData.numero_commande,
-        date_reception_commande: parsedData.date_envoi,
-        date_livraison_prevue: livDate || null,
-        notes,
-        lignes: validLignes,
-      };
-      const res = await fetch('/api/stock/commandes-distributeur/create-from-csv', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) { alert(`Erreur création: ${data.error}`); return; }
-      // Ne ferme PAS le modal — le user peut vouloir enchaîner avec un BDC
-      // fournisseur intégral (drop-shipping) sans re-uploader le CSV.
-      // On désactive le bouton "Créer commande distributeur" et on montre un
-      // bandeau vert de confirmation à la place.
-      const zoneBtn = document.querySelector('button[onclick^="confirmCsvDistributeurImport"]');
-      if (zoneBtn) {
-        const parent = zoneBtn.parentElement;
-        parent.innerHTML = `
-          <div style="background:#E3F4EA;color:#1E8E5A;padding:10px 14px;font-size:13px;flex:1;">
-            ✓ Commande distributeur <strong>${escapeHtml(data.numero_interne)}</strong> créée (${data.lignes_creees} lignes${data.lignes_rejetees.length ? ` · ${data.lignes_rejetees.length} rejetés` : ''}).
-            Tu peux maintenant créer un BDC fournisseur intégral ci-dessous, ou fermer.
-          </div>
-          <button class="action-btn" onclick="document.getElementById('modal').classList.remove('active');loadCommandesDistributeur();">Fermer</button>
-        `;
-      }
-      // Recharge la liste en arrière-plan
-      loadCommandesDistributeur();
     }
 
     // Import xlsx
@@ -2136,162 +1905,6 @@
 
     // Load fournisseurs on start
     loadFournisseurs();
-
-    // ============================================================
-    // BDC — Sub-tab "Commandes distributeurs" (que Bandit reçoit)
-    // ============================================================
-
-    const CD_STATUT_LABELS = { a_livrer: 'À livrer', livree: 'Livrée', annulee: 'Annulée' };
-    const CD_STATUT_CLS = { a_livrer: 'critique', livree: 'ok', annulee: 'dm' };
-
-    async function loadCommandesDistributeur() {
-      const container = document.getElementById('cdContent');
-      container.innerHTML = '<div class="loading">Chargement…</div>';
-      const statuts = document.getElementById('cdStatutFilter').value;
-      const res = await fetch(`/api/stock/commandes-distributeur?statuts=${statuts}`, { credentials: 'same-origin' });
-      const data = await res.json();
-      if (!res.ok) { container.innerHTML = `<div class="empty-state">Erreur : ${data.error}</div>`; return; }
-      renderCdTable(data.items || []);
-    }
-
-    function renderCdTable(items) {
-      const container = document.getElementById('cdContent');
-      const q = (document.getElementById('cdSearchInput').value || '').trim().toLowerCase();
-      const filtered = q
-        ? items.filter(c => (c.numero_interne || '').toLowerCase().includes(q) || (c.distributeur_nom || '').toLowerCase().includes(q) || (c.numero_externe || '').toLowerCase().includes(q))
-        : items;
-      if (filtered.length === 0) {
-        container.innerHTML = '<div class="empty-state">Aucune commande distributeur à afficher.</div>';
-        return;
-      }
-      const rows = filtered.map(c => `
-        <tr>
-          <td><strong>${escapeHtml(c.numero_interne)}</strong>${c.numero_externe ? `<div style="font-size:11px;color:var(--muted);">${escapeHtml(c.numero_externe)}</div>` : ''}</td>
-          <td>${escapeHtml(c.distributeur_nom)}</td>
-          <td>${fmtDate(c.date_reception_commande ? new Date(c.date_reception_commande).toISOString() : null)}</td>
-          <td>${fmtDate(c.date_livraison_prevue ? new Date(c.date_livraison_prevue).toISOString() : null)}</td>
-          <td>${fmtDate(c.date_livraison_reelle ? new Date(c.date_livraison_reelle).toISOString() : null)}</td>
-          <td><span class="badge ${CD_STATUT_CLS[c.statut] || 'dm'}">${CD_STATUT_LABELS[c.statut] || c.statut}</span></td>
-          <td style="text-align:right;">${c.nb_lignes}</td>
-          <td style="text-align:right;font-variant-numeric:tabular-nums;">${c.total_qte_commandee}${c.total_qte_livree > 0 && c.total_qte_livree < c.total_qte_commandee ? ` <span style="color:var(--muted);font-size:11px;">(${c.total_qte_livree} livrés)</span>` : ''}</td>
-          <td>
-            <button class="action-btn" onclick="openCdDetail(${c.id})">Voir</button>
-            ${c.statut === 'a_livrer' ? `<button class="action-btn" style="background:var(--ok-bg);color:var(--ok);border-color:var(--ok);" onclick="marquerCdLivree(${c.id})">✓ Livrée</button>` : ''}
-            ${c.statut === 'a_livrer' ? `<button class="action-btn" style="color:var(--rupture);" onclick="annulerCd(${c.id})">Annuler</button>` : ''}
-          </td>
-        </tr>`).join('');
-      container.innerHTML = `
-        <div class="group">
-          <table>
-            <thead>
-              <tr>
-                <th>N° interne</th>
-                <th>Distributeur</th>
-                <th>Réception cmd</th>
-                <th>Livraison prévue</th>
-                <th>Livraison réelle</th>
-                <th>Statut</th>
-                <th style="text-align:right;">Lignes</th>
-                <th style="text-align:right;">Qté</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-        </div>`;
-    }
-
-    document.getElementById('cdSearchInput').addEventListener('input', loadCommandesDistributeur);
-    document.getElementById('cdStatutFilter').addEventListener('change', loadCommandesDistributeur);
-    document.getElementById('btnReloadCd').addEventListener('click', loadCommandesDistributeur);
-
-    async function openCdDetail(id) {
-      const modal = document.getElementById('modal');
-      const body = document.getElementById('modalBody');
-      document.getElementById('modalTitle').textContent = `Commande distributeur #${id}`;
-      body.innerHTML = '<div class="loading">Chargement…</div>';
-      modal.classList.add('active');
-      const res = await fetch(`/api/stock/commandes-distributeur/${id}`, { credentials: 'same-origin' });
-      const c = await res.json();
-      if (!res.ok) { body.innerHTML = `<div class="empty-state">Erreur : ${c.error}</div>`; return; }
-      document.getElementById('modalTitle').textContent = `${c.numero_interne} — ${c.distributeur_nom}`;
-      const metrics = [
-        { l: 'Statut', v: `<span class="badge ${CD_STATUT_CLS[c.statut] || 'dm'}">${CD_STATUT_LABELS[c.statut] || c.statut}</span>` },
-        { l: 'N° externe', v: c.numero_externe || '—' },
-        { l: 'Créée', v: fmtDate(c.date_creation ? new Date(c.date_creation).toISOString() : null) },
-        { l: 'Réception cmd', v: fmtDate(c.date_reception_commande ? new Date(c.date_reception_commande).toISOString() : null) },
-        { l: 'Livraison prévue', v: fmtDate(c.date_livraison_prevue ? new Date(c.date_livraison_prevue).toISOString() : null) },
-        { l: 'Livraison réelle', v: fmtDate(c.date_livraison_reelle ? new Date(c.date_livraison_reelle).toISOString() : null) },
-        { l: 'Lignes / Qté', v: `${c.nb_lignes} · ${c.total_qte_commandee} u` },
-      ];
-      const rows = c.lignes.map(l => `
-        <tr>
-          <td style="font-family:monospace;font-size:11px;">${escapeHtml(l.sku)}</td>
-          <td>${escapeHtml(l.nom_court || '—')}</td>
-          <td style="font-family:monospace;font-size:11px;color:var(--muted);">${escapeHtml(l.ean_13 || '')}</td>
-          <td style="text-align:right;">${l.qte_commandee}</td>
-          <td style="text-align:right;">${l.qte_livree || 0}</td>
-        </tr>`).join('');
-      body.innerHTML = `
-        <div class="metrics">${metrics.map(m => `<div class="metric"><div class="lbl">${m.l}</div><div class="val">${m.v}</div></div>`).join('')}</div>
-        ${c.notes ? `<div style="margin-bottom:12px;background:#FEF3C7;padding:10px;font-size:13px;">📝 ${escapeHtml(c.notes)}</div>` : ''}
-        <h4>Lignes</h4>
-        <table class="forecast-table">
-          <thead><tr><th>SKU</th><th>Nom</th><th>EAN</th><th>Commandé</th><th>Livré</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-        <div style="margin-top:16px;background:#F4F4F0;padding:12px;border:1px solid var(--border);">
-          <div style="font-size:12px;font-weight:600;margin-bottom:8px;">Modifier</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-            <label>Date livraison prévue <input type="date" id="cdEditLivDate" value="${c.date_livraison_prevue ? new Date(c.date_livraison_prevue).toISOString().slice(0,10) : ''}"></label>
-            <label>Statut <select id="cdEditStatut">
-              <option value="a_livrer"${c.statut==='a_livrer'?' selected':''}>À livrer</option>
-              <option value="livree"${c.statut==='livree'?' selected':''}>Livrée</option>
-              <option value="annulee"${c.statut==='annulee'?' selected':''}>Annulée</option>
-            </select></label>
-          </div>
-          <label style="margin-top:8px;display:block;">Notes <input type="text" id="cdEditNotes" value="${escapeAttr(c.notes || '')}"></label>
-          <div style="display:flex;gap:8px;margin-top:12px;">
-            <button onclick="saveCdEdit(${c.id})">Enregistrer</button>
-            ${c.statut === 'a_livrer' ? `<button class="action-btn" style="background:var(--ok-bg);color:var(--ok);" onclick="marquerCdLivree(${c.id})">✓ Marquer livrée (aujourd'hui)</button>` : ''}
-          </div>
-        </div>`;
-    }
-
-    async function saveCdEdit(id) {
-      const payload = {
-        date_livraison_prevue: document.getElementById('cdEditLivDate').value || null,
-        statut: document.getElementById('cdEditStatut').value,
-        notes: document.getElementById('cdEditNotes').value.trim() || null,
-      };
-      const res = await fetch(`/api/stock/commandes-distributeur/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) { alert(`Erreur: ${data.error}`); return; }
-      document.getElementById('modal').classList.remove('active');
-      loadCommandesDistributeur();
-    }
-
-    async function marquerCdLivree(id) {
-      if (!confirm('Marquer cette commande comme livrée aujourd\'hui ? (Les qté_livrée passeront à qté_commandée)')) return;
-      const res = await fetch(`/api/stock/commandes-distributeur/${id}/marquer-livree`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({}) });
-      const data = await res.json();
-      if (!res.ok) { alert(`Erreur: ${data.error}`); return; }
-      document.getElementById('modal').classList.remove('active');
-      loadCommandesDistributeur();
-    }
-
-    async function annulerCd(id) {
-      if (!confirm('Annuler cette commande distributeur ? (elle ne sera plus prise en compte par le moteur)')) return;
-      const res = await fetch(`/api/stock/commandes-distributeur/${id}/annuler`, { method: 'POST', credentials: 'same-origin' });
-      const data = await res.json();
-      if (!res.ok) { alert(`Erreur: ${data.error}`); return; }
-      loadCommandesDistributeur();
-    }
 
     // ============================================================
     // BDC — Sub-tab "Assignations SKU"
