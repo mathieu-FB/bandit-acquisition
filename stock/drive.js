@@ -25,6 +25,10 @@ let db = null, st = null, deps = null, cfg = {};
 let access = { token: null, exp: 0 };
 let lastError = null;
 const inflight = new Map();
+// File unique : une seule opération Drive à la fois (sinon deux commandes du
+// même fournisseur créent chacune le dossier fournisseur en parallèle).
+let queue = Promise.resolve();
+function queued(fn) { const p = queue.then(fn, fn); queue = p.catch(() => {}); return p; }
 
 function init({ db: database, publicUrl, authSecret, clientId, clientSecret, rootFolderId, fetchImpl }) {
   db = database;
@@ -119,19 +123,84 @@ const q = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 async function findChild(parentId, name, mimeType) {
   const query = `'${q(parentId)}' in parents and name = '${q(name)}' and trashed = false${mimeType ? ` and mimeType = '${mimeType}'` : ''}`;
-  const j = await api('GET', `${DRIVE}/files?q=${encodeURIComponent(query)}&fields=files(id,name,mimeType,webViewLink)&pageSize=5&${ALL_DRIVES}&includeItemsFromAllDrives=true`);
-  return (j.files || [])[0] || null;
+  const j = await api('GET', `${DRIVE}/files?q=${encodeURIComponent(query)}&fields=files(id,name,mimeType,webViewLink,createdTime)&pageSize=10&orderBy=createdTime&${ALL_DRIVES}&includeItemsFromAllDrives=true`);
+  return (j.files || [])[0] || null; // le plus ancien si plusieurs homonymes
+}
+async function listChildren(parentId, mimeType) {
+  const query = `'${q(parentId)}' in parents and trashed = false${mimeType ? ` and mimeType = '${mimeType}'` : ''}`;
+  const out = []; let pageToken = null;
+  do {
+    const j = await api('GET', `${DRIVE}/files?q=${encodeURIComponent(query)}&fields=nextPageToken,files(id,name,mimeType,createdTime)&pageSize=1000&orderBy=createdTime&${ALL_DRIVES}&includeItemsFromAllDrives=true${pageToken ? `&pageToken=${pageToken}` : ''}`);
+    out.push(...(j.files || [])); pageToken = j.nextPageToken || null;
+  } while (pageToken);
+  return out;
 }
 async function createFolder(parentId, name) {
   return api('POST', `${DRIVE}/files?${ALL_DRIVES}&fields=id,name,webViewLink`, { json: { name, mimeType: FOLDER_MIME, parents: [parentId] } });
 }
+async function moveFile(fileId, fromParent, toParent) {
+  return api('PATCH', `${DRIVE}/files/${encodeURIComponent(fileId)}?addParents=${encodeURIComponent(toParent)}&removeParents=${encodeURIComponent(fromParent)}&${ALL_DRIVES}&fields=id,parents`, { json: {} });
+}
+// Cache parent/nom → id : les dossiers qu'on vient de créer n'apparaissent pas
+// toujours immédiatement dans files.list (indexation Drive), ce qui créait des doublons.
+const folderCache = new Map();
 async function ensureFolderPath(rootId, names) {
   let parent = rootId;
   for (const name of names) {
-    const found = await findChild(parent, name, FOLDER_MIME);
-    parent = found ? found.id : (await createFolder(parent, name)).id;
+    const key = `${parent}/${name}`;
+    let id = folderCache.get(key);
+    if (!id) {
+      const found = await findChild(parent, name, FOLDER_MIME);
+      id = found ? found.id : (await createFolder(parent, name)).id;
+      folderCache.set(key, id);
+    }
+    parent = id;
   }
   return parent;
+}
+
+// Fusion des dossiers homonymes (créés en doublon) : on garde le plus ancien,
+// on y déplace le contenu des autres (récursif pour les sous-dossiers de même
+// nom), puis on met les doublons vidés à la corbeille. Les ids des dossiers
+// de commande ne changent pas lors d'un déplacement.
+async function mergeDuplicateFolders(parentId, depth = 0, report = { merged: 0, moved: 0, trashed: 0, details: [] }) {
+  if (depth > 3) return report;
+  const folders = await listChildren(parentId, FOLDER_MIME);
+  const byName = new Map();
+  for (const f of folders) { const k = f.name.trim(); if (!byName.has(k)) byName.set(k, []); byName.get(k).push(f); }
+  for (const [name, group] of byName) {
+    group.sort((a, b) => String(a.createdTime).localeCompare(String(b.createdTime)));
+    const keep = group[0];
+    for (const dup of group.slice(1)) {
+      const children = await listChildren(dup.id);
+      for (const c of children) {
+        if (c.mimeType === FOLDER_MIME) {
+          const existing = await findChild(keep.id, c.name, FOLDER_MIME);
+          if (existing && existing.id !== c.id) { await mergeInto(c.id, existing.id, report); continue; }
+        }
+        await moveFile(c.id, dup.id, keep.id); report.moved++;
+      }
+      await trashFile(dup.id); report.trashed++; report.merged++;
+      report.details.push(`${name} : doublon ${dup.id} fusionné dans ${keep.id}`);
+    }
+    folderCache.set(`${parentId}/${name}`, keep.id);
+    await mergeDuplicateFolders(keep.id, depth + 1, report);
+  }
+  return report;
+}
+async function mergeInto(fromFolderId, toFolderId, report) {
+  for (const c of await listChildren(fromFolderId)) {
+    if (c.mimeType === FOLDER_MIME) {
+      const existing = await findChild(toFolderId, c.name, FOLDER_MIME);
+      if (existing && existing.id !== c.id) { await mergeInto(c.id, existing.id, report); continue; }
+    }
+    await moveFile(c.id, fromFolderId, toFolderId); report.moved++;
+  }
+  await trashFile(fromFolderId); report.trashed++;
+}
+async function dedupe() {
+  if (!isConnected()) throw new Error('Google Drive non connecté');
+  return queued(() => mergeDuplicateFolders(cfg.rootFolderId));
 }
 async function uploadFile(folderId, { name, mime, buffer }) {
   const boundary = `bandit${crypto.randomBytes(8).toString('hex')}`;
@@ -155,7 +224,7 @@ async function syncBdc(id) {
   if (!deps) throw new Error('drive non configuré (deps)');
   if (!isConnected()) return { skipped: 'not_connected' };
   if (inflight.has(id)) return inflight.get(id);
-  const p = (async () => {
+  const p = queued(async () => {
     const ctx = deps.getBdcContext(id);
     if (!ctx || !ctx.bdc) throw new Error(`BDC introuvable: ${id}`);
     const { bdc, fournisseur } = ctx;
@@ -179,7 +248,7 @@ async function syncBdc(id) {
     }
     if (!errors) lastError = null;
     return { folder_id: folderId, folder_url: folderUrl(folderId), uploaded, errors };
-  })().finally(() => inflight.delete(id));
+  }).finally(() => inflight.delete(id));
   inflight.set(id, p);
   return p;
 }
@@ -199,4 +268,4 @@ async function syncPending() {
   return { bdcs: ids.length, done };
 }
 
-module.exports = { init, configure, status, isConfigured, isConnected, authUrl, handleCallback, disconnect, syncBdc, syncBdcSoon, trashFileSoon, syncPending, folderUrl, folderNameFor, _internals: { ensureFolderPath, uploadFile, findChild, q } };
+module.exports = { init, configure, status, isConfigured, isConnected, authUrl, handleCallback, disconnect, syncBdc, syncBdcSoon, trashFileSoon, syncPending, dedupe, folderUrl, folderNameFor, _internals: { ensureFolderPath, uploadFile, findChild, listChildren, q, folderCache } };

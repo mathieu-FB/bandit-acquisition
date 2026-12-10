@@ -6643,6 +6643,12 @@ app.post('/api/drive/disconnect', (req, res) => {
   stockDrive.disconnect();
   res.json({ ok: true });
 });
+// Fusionne les dossiers homonymes sous la racine (doublons créés par des synchros parallèles).
+app.post('/api/drive/dedupe', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { const r = await stockDrive.dedupe(); console.log(`[Drive] dédoublonnage : ${r.merged} fusion(s), ${r.moved} déplacement(s)`); res.json(r); }
+  catch (err) { res.status(502).json({ error: err.message }); }
+});
 app.post('/api/stock/bdc/:id/drive/sync', async (req, res) => {
   if (!requireAdmin(req, res)) return;
   if (!stockDrive.isConnected()) return res.status(400).json({ error: 'Google Drive non connecté (Stock › Paramètres)' });
