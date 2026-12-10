@@ -360,6 +360,7 @@
       const s = await api('GET', '/api/drive/status');
       $('driveConnectBtn').hidden = !(s.configured && !s.connected);
       $('driveDisconnectBtn').hidden = !s.connected;
+      $('driveDedupeBtn').hidden = !s.connected;
       if (!s.configured) box.innerHTML = `<b>Non configuré.</b> Variables manquantes sur Railway : <code>${esc(s.missing.join(', '))}</code>.`;
       else if (!s.connected) box.innerHTML = `Configuré, <b>pas encore connecté</b>. Clique sur « Connecter Google Drive » (compte Workspace french-bandit.com). Dossier racine : <a href="${esc(s.root_folder_url)}" target="_blank" rel="noopener">ouvrir ↗</a>${s.last_error ? `<div class="sv-sub" style="color:var(--red)">Dernière erreur : ${esc(s.last_error)}</div>` : ''}`;
       else box.innerHTML = `<span class="badge ok">Connecté</span> en tant que <b>${esc(s.email || '?')}</b> depuis le ${dateFr(dateInput(s.connected_at))}. Dossier racine : <a href="${esc(s.root_folder_url)}" target="_blank" rel="noopener">ouvrir ↗</a>${s.last_error ? `<div class="sv-sub" style="color:var(--red);margin-top:6px">Dernière erreur Drive : ${esc(s.last_error)}</div>` : ''}`;
@@ -370,6 +371,14 @@
     if (btn) btn.addEventListener('click', loadDriveStatus);
     const dis = $('driveDisconnectBtn');
     if (dis) dis.addEventListener('click', async () => { if (!confirm('Déconnecter Google Drive ? Les fichiers déjà envoyés restent sur Drive.')) return; await run(() => api('POST', '/api/drive/disconnect', {}), 'Google Drive déconnecté'); loadDriveStatus(); });
+    const ded = $('driveDedupeBtn');
+    if (ded) ded.addEventListener('click', async () => {
+      if (!confirm('Fusionner les dossiers en double sous la racine Drive ? Le plus ancien de chaque nom est conservé, le contenu des autres y est déplacé, les doublons vidés vont à la corbeille.')) return;
+      ded.disabled = true; ded.textContent = 'Fusion…';
+      try { const r = await run(() => api('POST', '/api/drive/dedupe', {}), null); toast(r.merged ? `${r.merged} doublon(s) fusionné(s), ${r.moved} élément(s) déplacé(s)` : 'Aucun doublon trouvé', 'ok'); }
+      catch { /* toast déjà affiché */ }
+      ded.disabled = false; ded.textContent = 'Fusionner les doublons'; loadDriveStatus();
+    });
     // Retour de Google : #parametres?drive=ok → ouvre l'onglet Paramètres et affiche l'état.
     if (location.hash.startsWith('#parametres')) {
       const ok = /drive=ok/.test(location.hash);
