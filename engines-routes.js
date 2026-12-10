@@ -238,11 +238,15 @@ function register(app, h) {
       // abonnés (snapshot existant)
       let subs = null; try { subs = cache.getRechargeSnapshot(24 * 3600 * 1000); } catch (e) { /* no-op */ }
       const alerts = buildAlerts({ ecomMtd: mtd.ecom, amazonMtd: mtd.amazon, products: productsMtd, costs: margin.costStats(), todayEcom });
+      // Commandes fournisseurs : points bloquants + prochaines dates (suivi BDC)
+      let commandes = { commandes: [], alerts: [], prochaines_dates: [] };
+      try { commandes = require('./stock/suivi').cockpitBlock(); alerts.push(...commandes.alerts); } catch (e) { console.error('[Cockpit] suivi commandes:', e.message); }
       res.json({
         generated_at: Date.now(), today: tday, month: { period, daysElapsed: now.getDate(), daysInMonth }, quarter: { label: `Q${q} ${y}`, daysElapsed: qElapsed, daysTotal: qDays },
         targets, todayEcom, todayAmazon: todayAll.amazon, todayB2b: todayAll.b2b, yesterday: yest, mtd, qtd,
         last30, streak, streakLen, products: { types: productsMtd.types, podium: productsMtd.products.slice(0, 3), weekly: products.weekly, moves, missingCost: productsMtd.missingCost.slice(0, 5) },
         subscribers: subs, alerts, events: margin.events(0, 12), costs: margin.costStats(), params: margin.getParams(),
+        commandes: { items: commandes.commandes, prochaines_dates: commandes.prochaines_dates },
       });
     } catch (e) { console.error('[Cockpit]', e); res.status(500).json({ error: e.message }); }
   });

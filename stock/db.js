@@ -812,7 +812,7 @@ function getStockActuel(sku) { return stmts.selectStockActuel.get(sku) || null; 
 function listStockActuel() { return stmts.selectAllStockActuel.all(); }
 
 // ------------------------ BDC ------------------------
-const BDC_STATUTS = ['brouillon', 'envoye', 'confirme', 'expedie', 'receptionne', 'annule'];
+const BDC_STATUTS = ['brouillon', 'envoye', 'confirme', 'expedie', 'receptionne', 'archive', 'annule'];
 const BDC_STATUTS_EN_COURS = ['envoye', 'confirme', 'expedie']; // "en-cours utiles" — participent au stock projeté
 
 function nextBdcNumero(prefix = 'BDC', year = new Date().getFullYear()) {
