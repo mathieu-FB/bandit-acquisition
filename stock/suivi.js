@@ -24,6 +24,7 @@ const stockDb = require('./db');
 const drive = require('./drive');
 const mails = require('./mails'); // modèles de mails, relances, digest (charge ce module en différé)
 const plInvoice = require('./pl-invoice');
+const cartonMarks = require('./carton-marks');
 
 const TYPES ={ stock: 'Stock VS', distributeur: 'Drop-ship distributeur' };
 const isDistrib = (b) => (b.type_commande || 'stock') === 'distributeur';
@@ -65,7 +66,7 @@ const PHASES = [
     { code: 'numero_reception_vs', label: 'Mail copie Arnaud (VS) → numéro de réception obtenu', type: 'saisie', champs: ['numero_reception_vs'], aide: 'mail_arnaud', applies: isStock, shipment: true },
     { code: 'avis_complement', label: 'Complément payé au fournisseur — avis de virement stocké', type: 'doc', doc: 'avis_virement_complement', champs: ['complement_montant', 'complement_date'] },
     { code: 'contacts_transitaire', label: 'Personnes en charge chez le transitaire enregistrées', type: 'saisie', contacts: 'transitaire', shipment: true },
-    { code: 'carton_marks', label: 'Carton marks générés et envoyés au fournisseur', type: 'doc', doc: 'carton_marks', aide: 'carton_marks' },
+    { code: 'carton_marks', label: 'Carton marks générés et envoyés au fournisseur', type: 'doc', doc: 'carton_marks', aide: 'generer_carton_marks', mail: 'carton_marks_fournisseur' },
     { code: 'photo_carton_marks', label: 'Photo des carton marks validée', type: 'action', doc_optionnel: 'photo_carton_marks' },
   ] },
   { code: 'transit', label: 'En transit', statut: 'expedie', taches: [
@@ -347,7 +348,7 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
     taches: p.taches.filter(t => applies(t, bdc)).map(t => {
       const shared = !!(leader && SHIPMENT_TASKS.has(t.code));
       return {
-        code: t.code, label: labelOf(t, bdc), type: t.type, doc: t.doc || null, doc_optionnel: t.doc_optionnel || null, champs: t.champs || null, aide: t.aide || null, date_champ: t.date || null,
+        code: t.code, label: labelOf(t, bdc), type: t.type, doc: t.doc || null, doc_optionnel: t.doc_optionnel || null, champs: t.champs || null, aide: t.aide || null, mail: t.mail || null, date_champ: t.date || null,
         shipment: !!t.shipment, shared, shared_with: shared ? { id: leader.id, reference: refOf(leader) } : null,
         ...tacheEffective(t, shared ? ship : own),
       };
@@ -605,7 +606,9 @@ function archiver(id, { force = false } = {}) {
 // ---------- Génération du modèle packing list + invoice (XLSX) ----------
 // Une expédition = un classeur : toutes les commandes du groupe (porteuse + suiveuses),
 // une facture par fournisseur. Stocké comme document « modele_pl_invoice » (coche la tâche, part sur Drive).
-function genererPlInvoice(id) {
+// Template transitaire (Sparx) rempli : un classeur par fournisseur de l'expédition.
+// Les classeurs générés précédemment (nom « PL-Invoice … ») sont remplacés.
+async function genererPlInvoice(id) {
   const bdc = loadBdc(id);
   const leader = leaderOf(bdc) || bdc;
   const groupe = [leader, ...followersOf(leader.id).map(f => loadBdc(f.id))];
@@ -614,12 +617,46 @@ function genererPlInvoice(id) {
     return { bdc: b, fournisseur: { ...f, code: fournisseurCode(f) }, lignes: stockDb.getBdcLignes(b.id) };
   });
   const params = Object.fromEntries(stockDb.listParametresGlobaux().map(p => [p.key, p.value]));
-  const out = plInvoice.build({ commandes, getRef: (sku) => stockDb.getReferentielSku(sku), params });
-  if (!out.nb_lignes) throw new Error('aucune ligne à expédier sur cette commande');
-  addDocument(id, { type: 'modele_pl_invoice', nom: out.filename, mime: out.mime, buffer: out.buffer });
-  const target = leaderOf(bdc) || bdc;
-  journal(target.id, 'generation', `Modèle packing list + invoice généré (${out.nb_lignes} ligne${out.nb_lignes > 1 ? 's' : ''}, ${groupe.length} commande${groupe.length > 1 ? 's' : ''})${out.manques.length ? ` — ${out.manques.length} SKU avec données manquantes` : ''}`, { manques: out.manques, feuilles: out.feuilles });
-  return { suivi: getSuivi(id), fichier: out.filename, manques: out.manques, nb_lignes: out.nb_lignes, feuilles: out.feuilles, totaux: out.totaux, commandes: groupe.map(refOf) };
+  const out = await plInvoice.build({ commandes, getRef: (sku) => stockDb.getReferentielSku(sku), params });
+  for (const d of st.docs.all(leader.id)) if (d.type === 'modele_pl_invoice' && /^PL-Invoice /.test(d.nom)) deleteDocument(leader.id, d.id);
+  for (const f of out.fichiers) addDocument(id, { type: 'modele_pl_invoice', nom: f.filename, mime: f.mime, buffer: f.buffer });
+  journal(leader.id, 'generation', `Packing list + invoice (template transitaire) : ${out.fichiers.length} classeur${out.fichiers.length > 1 ? 's' : ''}, ${out.nb_lignes} ligne${out.nb_lignes > 1 ? 's' : ''}, ${groupe.length} commande${groupe.length > 1 ? 's' : ''}, livraison ${out.site}${out.manques.length ? ` — ${out.manques.length} SKU avec données manquantes` : ''}`, { manques: out.manques, fichiers: out.fichiers.map(f => f.filename) });
+  return {
+    suivi: getSuivi(id), fichiers: out.fichiers.map(f => ({ fichier: f.filename, fournisseur: f.fournisseur_nom, refs: f.refs, nb_lignes: f.nb_lignes, totaux: f.totaux, manques: f.manques })),
+    fichier: out.fichiers[0].filename, manques: out.manques, nb_lignes: out.nb_lignes, feuilles: out.feuilles, totaux: out.totaux, site: out.site, commandes: groupe.map(refOf),
+  };
+}
+
+// Photo produit (Shopify CDN) pour les carton marks ; null si absente ou dans un format que Word ne lit pas.
+async function fetchPhoto(url) {
+  if (!url || typeof fetch !== 'function') return null;
+  try {
+    const u = /cdn\.shopify\.com/.test(url) ? url.replace(/\?.*$/, '') + '?width=900' : url;
+    const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok || !/image\/(jpeg|png)/.test(String(r.headers.get('content-type') || ''))) return null;
+    const b = Buffer.from(await r.arrayBuffer());
+    return b.length > 100 && b.length < 8e6 ? b : null;
+  } catch { return null; }
+}
+// Carton marks : un document Word par SKU de la commande (une page par carton), depuis le template.
+// Les documents générés précédemment pour la même commande sont remplacés.
+async function genererCartonMarks(id) {
+  const bdc = loadBdc(id);
+  const lignes = stockDb.getBdcLignes(id).filter(l => (l.qte_commandee || 0) - (l.qte_annulee_fournisseur || 0) > 0);
+  if (!lignes.length) throw new Error('aucune ligne à expédier sur cette commande');
+  const prefix = `Carton-marks ${String(refOf(bdc)).replace(/[^A-Za-z0-9+_-]+/g, '_')} `;
+  for (const d of st.docs.all(id)) if (d.type === 'carton_marks' && d.nom.startsWith(prefix)) deleteDocument(id, d.id);
+  const fichiers = [];
+  for (const l of lignes) {
+    const ref = stockDb.getReferentielSku(l.sku) || {};
+    const photo = await fetchPhoto(ref.image_url);
+    const out = await cartonMarks.build({ ligne: l, ref, reference: refOf(bdc), photo });
+    addDocument(id, { type: 'carton_marks', nom: out.filename, mime: out.mime, buffer: out.buffer });
+    fichiers.push({ sku: l.sku, fichier: out.filename, cartons: out.cartons, pages: out.pages, ean: out.ean, manques: out.manques });
+  }
+  const manques = fichiers.filter(f => f.manques.length).map(f => ({ sku: f.sku, champs: f.manques }));
+  journal(id, 'generation', `Carton marks générés : ${fichiers.length} document${fichiers.length > 1 ? 's' : ''} Word, ${fichiers.reduce((a, f) => a + f.pages, 0)} page${fichiers.reduce((a, f) => a + f.pages, 0) > 1 ? 's' : ''}${manques.length ? ` — ${manques.length} SKU avec données manquantes` : ''}`, { fichiers: fichiers.map(f => f.fichier), manques });
+  return { suivi: getSuivi(id), fichiers, manques, nb_documents: fichiers.length, pages: fichiers.reduce((a, f) => a + f.pages, 0) };
 }
 
 // ---------- Expédition groupée ----------
@@ -657,7 +694,7 @@ module.exports = {
   init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS, TYPES,
   getSuivi, listSuivi, cockpitBlock, verifierPrix,
   setTache, addDocument, getDocumentFile, deleteDocument, setInfos, setContacts, valider, archiver,
-  grouperTransport, degrouperTransport, genererPlInvoice,
+  grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks,
   fournisseurCode, genererReference,
   journalExt: journal, // utilisé par ./mails
 };

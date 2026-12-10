@@ -272,6 +272,11 @@ function init() {
   // Écrasé par sync-shopify?type=variants ; le moteur exclut ces SKU du calcul.
   safeAlter(`ALTER TABLE stock_referentiel_sku ADD COLUMN bis_disabled INTEGER DEFAULT 0`);
   safeAlter(`ALTER TABLE stock_referentiel_sku ADD COLUMN shopify_tags TEXT`);
+  // Données carton (packing list transitaire, carton marks) : saisies via les overrides du référentiel.
+  safeAlter(`ALTER TABLE stock_referentiel_sku ADD COLUMN carton_poids_brut REAL`);
+  safeAlter(`ALTER TABLE stock_referentiel_sku ADD COLUMN carton_longueur REAL`);
+  safeAlter(`ALTER TABLE stock_referentiel_sku ADD COLUMN carton_largeur REAL`);
+  safeAlter(`ALTER TABLE stock_referentiel_sku ADD COLUMN carton_hauteur REAL`);
   // Override par ligne BDC : date ETA spécifique + qté que le fournisseur ne livrera pas.
   // Permet de gérer les cas où le fournisseur annonce une livraison partielle ou décalée
   // pour certains SKU sans toucher aux autres lignes du même BDC.
@@ -472,6 +477,10 @@ function prepareStatements() {
         couverture_visee_jours = @couverture_visee_jours,
         couverture_visee_source = @couverture_visee_source,
         actif = @actif,
+        carton_poids_brut = @carton_poids_brut,
+        carton_longueur = @carton_longueur,
+        carton_largeur = @carton_largeur,
+        carton_hauteur = @carton_hauteur,
         updated_at = @now
       WHERE sku = @sku
     `),
@@ -723,6 +732,10 @@ function updateReferentielOverrides(sku, overrides) {
     couverture_visee_jours: 'couverture_visee_jours' in overrides ? overrides.couverture_visee_jours : cur.couverture_visee_jours,
     couverture_visee_source: 'couverture_visee_source' in overrides ? overrides.couverture_visee_source : cur.couverture_visee_source,
     actif: 'actif' in overrides ? overrides.actif : cur.actif,
+    carton_poids_brut: 'carton_poids_brut' in overrides ? overrides.carton_poids_brut : cur.carton_poids_brut,
+    carton_longueur: 'carton_longueur' in overrides ? overrides.carton_longueur : cur.carton_longueur,
+    carton_largeur: 'carton_largeur' in overrides ? overrides.carton_largeur : cur.carton_largeur,
+    carton_hauteur: 'carton_hauteur' in overrides ? overrides.carton_hauteur : cur.carton_hauteur,
     now,
   });
 }

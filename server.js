@@ -6616,9 +6616,14 @@ app.put('/api/stock/bdc/:id/contacts', (req, res) => {
   try { res.json(stockSuivi.setContacts(Number(req.params.id), (req.body && req.body.contacts) || [])); } catch (err) { suiviErr(res, err); }
 });
 // Génération du modèle packing list + invoice (XLSX) : stocké comme document du dossier, coche la tâche.
-app.post('/api/stock/bdc/:id/documents/generer/pl-invoice', (req, res) => {
+app.post('/api/stock/bdc/:id/documents/generer/pl-invoice', async (req, res) => {
   if (!requireAdmin(req, res)) return;
-  try { res.json(stockSuivi.genererPlInvoice(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
+  try { res.json(await stockSuivi.genererPlInvoice(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
+});
+// Carton marks (template Word) : un document par SKU, une page par carton ; photo produit depuis Shopify.
+app.post('/api/stock/bdc/:id/documents/generer/carton-marks', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(await stockSuivi.genererCartonMarks(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
 });
 // Mails depuis le dossier : aperçu pré-rempli puis envoi (SendGrid, pièces jointes = documents du dossier).
 app.get('/api/stock/mails/status', (req, res) => {
@@ -6703,7 +6708,7 @@ app.post('/api/stock/bdc/:id/drive/sync', async (req, res) => {
 // Clé absente = inchangée ; clé à null = effacée (sémantique de updateReferentielOverrides).
 app.put('/api/stock/referentiel/:sku/overrides', (req, res) => {
   if (!requireAdmin(req, res)) return;
-  const ALLOWED = ['fournisseur_defaut_id', 'moq', 'colisage', 'lead_time_jours', 'couverture_visee_jours', 'couverture_visee_source', 'actif'];
+  const ALLOWED = ['fournisseur_defaut_id', 'moq', 'colisage', 'lead_time_jours', 'couverture_visee_jours', 'couverture_visee_source', 'actif', 'carton_poids_brut', 'carton_longueur', 'carton_largeur', 'carton_hauteur'];
   const body = req.body || {};
   const overrides = {};
   for (const k of ALLOWED) if (k in body) overrides[k] = body[k];

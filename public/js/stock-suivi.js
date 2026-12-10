@@ -16,11 +16,12 @@
   const CHAMP_LABELS = { acompte_montant: 'montant', acompte_date: 'date', complement_montant: 'montant', complement_date: 'date', numero_reception_vs: 'n° de réception', mode_transport: 'mode', date_eta: 'ETA', distributeur_numero: 'n° de commande ELVETIS' };
   AIDE.distributeur = ['Renseigner la commande ELVETIS', 'transport'];
   // Lot 3 : génération du modèle PL + invoice et mails pré-remplis (le 2e élément = modèle de mail).
-  AIDE.generer_pl_invoice = ['Générer packing list + invoice', null];
+  AIDE.generer_pl_invoice = ['Générer packing list + invoice (template transitaire)', null];
+  AIDE.generer_carton_marks = ['Générer les carton marks (Word par SKU)', null];
   AIDE.mail_transitaire = ['Envoyer la demande de devis', 'demande_devis_transitaire'];
   AIDE.mail_arnaud = ['Demander le n° de réception', 'numero_reception_vs'];
-  AIDE.carton_marks = ['Envoyer au fournisseur', 'carton_marks_fournisseur'];
-  const MAIL_AIDES = new Set(['mail_transitaire', 'mail_arnaud', 'carton_marks']);
+  const MAIL_AIDES = new Set(['mail_transitaire', 'mail_arnaud']);
+  const MAIL_LABELS = { carton_marks_fournisseur: 'Envoyer au fournisseur', demande_devis_transitaire: 'Envoyer au transitaire', numero_reception_vs: 'Envoyer à l\'entrepôt', avis_livraison_distributeur: 'Prévenir le distributeur' };
 
   async function api(method, url, body, isForm) {
     const r = await fetch(url, { method, credentials: 'same-origin', headers: isForm || !body ? undefined : { 'Content-Type': 'application/json' }, body: isForm ? body : (body ? JSON.stringify(body) : undefined) });
@@ -128,7 +129,11 @@
     const docs = t.doc ? current.documents.filter(d => d.type === t.doc) : [];
     let state = '';
     if (t.statut === 'na') state = '<span class="sv-state muted">non applicable</span>';
-    else if (t.statut === 'done') state = docs.length ? docs.map(docChip).join('') : (t.auto ? '<span class="sv-state muted">auto</span>' : '');
+    else if (t.statut === 'done') {
+      state = docs.length ? docs.map(docChip).join('') : (t.auto ? '<span class="sv-state muted">auto</span>' : '');
+      if (docs.length && t.mail && MAIL_LABELS[t.mail]) state += ` <a href="#" class="sv-state link" data-act="compose" data-template="${t.mail}">${MAIL_LABELS[t.mail]}</a>`;
+      if (docs.length && t.aide && /^generer_/.test(t.aide)) state += ` <a href="#" class="sv-state link muted" data-act="aide" data-aide="${t.aide}" title="${AIDE[t.aide][0]} — remplace les fichiers générés">régénérer</a>`;
+    }
     else if (t.type === 'doc') {
       const manque = (t.champs || []).filter(c => current.bdc[c] == null || current.bdc[c] === '').map(c => CHAMP_LABELS[c] || c);
       const aideLink = t.aide && AIDE[t.aide] ? ` <a href="#" class="sv-state link" data-act="aide" data-aide="${t.aide}">${AIDE[t.aide][0]}</a>` : '';
@@ -385,10 +390,19 @@
   async function aide(code) {
     const id = current.bdc.id;
     if (code === 'generer_pl_invoice') {
-      toast('Génération du classeur…');
+      toast('Remplissage du template transitaire…');
       try {
         const r = await run(() => api('POST', `/api/stock/bdc/${id}/documents/generer/pl-invoice`), null);
-        toast(r.manques.length ? `Classeur généré (${r.nb_lignes} lignes) · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku).join(', ')}` : `Classeur généré : ${r.nb_lignes} lignes, ${r.commandes.length} commande(s)`, r.manques.length ? 'err' : 'ok');
+        const nbF = r.fichiers ? r.fichiers.length : 1;
+        toast(r.manques.length ? `${nbF} classeur(s) généré(s), ${r.nb_lignes} lignes · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku + ' (' + m.champs.join(', ') + ')').join(' ; ')}` : `${nbF} classeur(s) généré(s) : ${r.nb_lignes} lignes, livraison ${r.site}`, r.manques.length ? 'err' : 'ok');
+        refresh(r.suivi);
+      } catch { /* toast déjà affiché */ }
+    }
+    else if (code === 'generer_carton_marks') {
+      toast('Génération des carton marks (photo Shopify, code-barres)…');
+      try {
+        const r = await run(() => api('POST', `/api/stock/bdc/${id}/documents/generer/carton-marks`), null);
+        toast(r.manques.length ? `${r.nb_documents} document(s) Word, ${r.pages} page(s) · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku + ' (' + m.champs.join(', ') + ')').join(' ; ')}` : `${r.nb_documents} document(s) Word générés, ${r.pages} page(s) carton`, r.manques.length ? 'err' : 'ok');
         refresh(r.suivi);
       } catch { /* toast déjà affiché */ }
     }
