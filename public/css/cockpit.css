@@ -304,3 +304,30 @@ tr.tot .consol-bar { background: rgba(255,255,255,.5); border-color: rgba(28,28,
 .ck-cats small { color: var(--ck-muted); min-width: 34px; text-align: right; }
 .ck-cat-bar { height: 8px; background: var(--ck-grid); border: 1px solid var(--ck-border); position: relative; }
 .ck-cat-bar i { position: absolute; inset: 0 auto 0 0; background: var(--jaune); }
+
+/* Commandes fournisseurs (suivi BDC) */
+.ck-row--cmd { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
+.ck-cmd-link { margin-left: auto; font: 800 10.5px var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--charbon); text-decoration: underline; }
+.ck-badge.warn { background: var(--amber); color: var(--charbon); }
+.ck-cmd { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ck-cmd th { text-align: left; font: 700 10px/1 var(--body); text-transform: uppercase; letter-spacing: .08em; color: var(--ck-muted); padding: 0 8px 6px 0; border-bottom: 2px solid var(--charbon); }
+.ck-cmd td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--ck-border); vertical-align: top; }
+.ck-cmd td small { display: block; color: var(--ck-muted); font-size: 11px; margin-top: 2px; }
+.ck-cmd td a { color: var(--charbon); text-decoration: none; }
+.ck-cmd td a:hover b { background: var(--jaune); }
+.ck-cmd tr.sev2 td:first-child { box-shadow: inset 4px 0 0 var(--red); padding-left: 8px; }
+.ck-cmd tr.sev1 td:first-child { box-shadow: inset 4px 0 0 var(--amber); padding-left: 8px; }
+.ck-cmd-phase { display: inline-block; font: 800 10px/1 var(--display); text-transform: uppercase; letter-spacing: .1em; padding: 4px 6px; background: var(--jaune); color: var(--charbon); }
+.ck-cmd-phase.p0 { background: var(--paper); border: 1px solid var(--ck-border); }
+.ck-cmd-phase.p4 { background: var(--info-bg); color: var(--info); }
+.ck-cmd-phase.p5 { background: var(--green-bg); color: var(--green); }
+.ck-cmd-chip { display: inline-block; font: 700 11px/1.2 var(--body); padding: 3px 6px; margin: 1px 4px 1px 0; border: 1px solid; }
+.ck-cmd-chip.crit { background: var(--red-bg); color: var(--red); border-color: var(--red); }
+.ck-cmd-chip.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber); }
+.ck-cmd-dates { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.ck-cmd-dates li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 7px 0; border-bottom: 1px solid var(--ck-border); font-size: 12.5px; }
+.ck-cmd-dates time { font: 800 12px var(--display); }
+.ck-cmd-dates small { color: var(--ck-muted); }
+.ck-cmd-dates small.soon { color: var(--amber); font-weight: 700; }
+.ck-cmd-dates small.late { color: var(--red); font-weight: 700; }
+@media (max-width: 1000px) { .ck-row--cmd { grid-template-columns: 1fr; } }
