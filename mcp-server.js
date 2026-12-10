@@ -383,7 +383,8 @@ function register(app, { port, apiKey, db }) {
     tool('stock_bdc_infos_set', 'Renseigne les infos de suivi : mode_transport (avion|mer), transport_infos, etd, date_eta (date théorique de réception), numero_reception_vs, commande_distributeur_id, acompte_montant/acompte_date, complement_montant/complement_date, complement_echeance, date_demande_devis, drive_url. Dates YYYY-MM-DD.',
       { id: z.number().int(), mode_transport: z.enum(['avion', 'mer']).nullable().optional(), transport_infos: z.string().nullable().optional(), etd: z.string().nullable().optional(), date_eta: z.string().nullable().optional(),
         numero_reception_vs: z.string().nullable().optional(), commande_distributeur_id: z.number().int().nullable().optional(), acompte_montant: z.number().nullable().optional(), acompte_date: z.string().nullable().optional(),
-        complement_montant: z.number().nullable().optional(), complement_date: z.string().nullable().optional(), complement_echeance: z.string().nullable().optional(), date_demande_devis: z.string().nullable().optional(), drive_url: z.string().nullable().optional() },
+        complement_montant: z.number().nullable().optional(), complement_date: z.string().nullable().optional(), complement_echeance: z.string().nullable().optional(), date_demande_devis: z.string().nullable().optional(), drive_url: z.string().nullable().optional(),
+        notes: z.string().nullable().optional().describe('Notes libres sur la commande (remplace le texte existant)') },
       async ({ id, ...rest }) => { const body = compact(rest); const r = await put(`/api/stock/bdc/${id}/infos`, body); return okw({ phase: r.phase, dates: r.dates, prochaine_action: r.prochaine_action }, `BDC #${id} infos ${Object.keys(body).join(',')}`); },
       { write: true });
 
