@@ -170,6 +170,9 @@ if (MCP_API_KEY && PUBLIC_URL && ADMIN_PASSWORD) {
 app.use((req, res, next) => {
   // Allow auth endpoints
   if (req.path.startsWith('/api/auth/')) return next();
+  // Découverte OAuth non servie plus haut → 404 JSON, jamais une redirection HTML
+  // (un client MCP qui reçoit du HTML ici conclut à un serveur cassé).
+  if (req.path.startsWith('/.well-known/')) return res.status(404).json({ error: 'not found' });
   // Allow login page assets
   if (req.path === '/login.html') return next();
   // Routes SAV : basic auth htpasswd via env vars, indépendant du cookie admin.
