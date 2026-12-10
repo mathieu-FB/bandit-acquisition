@@ -167,6 +167,7 @@
 .sv-cloud.wait { color: var(--text-muted); animation: sv-pulse 1.6s ease-in-out infinite; }
 .sv-cloud.err { color: var(--red); }
 @keyframes sv-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+.sv-drive-reason { font: 700 11.5px var(--body); color: var(--amber); background: var(--amber-bg); padding: 6px 8px; margin-bottom: 8px; }
 .sv-drive-status { font-size: 13px; line-height: 1.6; }
 .sv-drive-status code { font-family: var(--mono); font-size: 12px; background: var(--paper); padding: 1px 5px; }
 .sv-drive-status a { color: var(--charbon); font-weight: 700; }

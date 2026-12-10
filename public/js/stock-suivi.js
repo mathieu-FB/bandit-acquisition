@@ -197,7 +197,8 @@
           </div>
 
           <div class="card" id="svDocs">
-            <div class="sv-card-head"><span class="ui-kicker">Documents</span><span class="sv-sub">${s.doc_types.filter(d => d.nb).length} / ${s.doc_types.length}</span></div>
+            <div class="sv-card-head"><span class="ui-kicker">Documents</span><span class="sv-sub">${s.doc_types.filter(d => d.nb).length} / ${s.doc_types.length}${s.drive && s.drive.connected && s.drive.folder_url ? ` · <a href="${esc(s.drive.folder_url)}" target="_blank" rel="noopener" title="${esc(s.drive.folder_name || '')}">☁ Drive ↗</a>` : ''}</span></div>
+            ${s.drive && s.drive.reason && s.documents.length ? `<div class="sv-drive-reason">☁ ${esc(s.drive.reason)}</div>` : ''}
             <ul class="sv-docs">${s.doc_types.map(dt => { const files = s.documents.filter(d => d.type === dt.type); const cls = files.length ? 'has' : attendus.has(dt.type) ? 'attendu' : ''; return `<li class="sv-docrow ${cls}" data-type="${dt.type}"><i class="sv-dot"></i><span class="sv-doclabel">${esc(dt.label)}</span><span class="sv-docfiles">${files.length ? files.map(docChip).join('') : (cls === 'attendu' ? '<span class="sv-state attendu">attendu</span>' : '')}</span><button class="sv-plus" data-act="pick" data-type="${dt.type}" title="Ajouter un fichier">+</button></li>`; }).join('')}</ul>
             <div class="sv-sub sv-dochint">Glisse un fichier sur la ligne voulue, ou clique sur +.</div>
           </div>
@@ -322,7 +323,13 @@
   async function upload(type, file) {
     const fd = new FormData(); fd.append('type', type); fd.append('file', file);
     toast(`Envoi de ${file.name}…`);
-    refresh(await run(() => api('POST', `/api/stock/bdc/${current.bdc.id}/documents`, fd, true), 'Document déposé'));
+    const id = current.bdc.id;
+    refresh(await run(() => api('POST', `/api/stock/bdc/${id}/documents`, fd, true), 'Document déposé'));
+    // L'envoi vers Drive est asynchrone : on recharge l'état tant que des fichiers sont en attente.
+    [1500, 4000, 9000].forEach(ms => setTimeout(async () => {
+      if (!current || current.bdc.id !== id || !current.drive || !current.drive.pending) return;
+      try { const s = await api('GET', `/api/stock/bdc/${id}/suivi`); if (document.activeElement && document.activeElement.id === 'svNotesText') { current = s; return; } refresh(s); } catch { /* silencieux */ }
+    }, ms));
   }
   function aide(code) {
     const id = current.bdc.id;

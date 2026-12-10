@@ -196,10 +196,10 @@ function fournisseurCode(f) {
   const base = String(f.nom || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z]/g, '');
   return (base.slice(0, 3) || 'XXX');
 }
-function genererReference(bdc) {
+function genererReference(bdc, dateMs) {
   const f = stockDb.getFournisseurById(bdc.fournisseur_id);
   const code = fournisseurCode(f);
-  const d = new Date();
+  const d = new Date(dateMs || Date.now());
   const ym = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}`;
   const prefix = `${code}-${ym}-`;
   const last = st.maxRef.get(`${prefix}%`);
@@ -221,6 +221,17 @@ function syncPhase(bdc) {
     updateBdc(bdc.id, { phase: implied, phase_since: now() });
     if (cur) journal(bdc.id, 'phase', `Phase « ${PHASES[PHASE_INDEX[implied]].label} » (statut ${bdc.statut})`);
     bdc.phase = implied; bdc.phase_since = now();
+  }
+  // Commande antérieure au suivi, déjà au-delà de la validation : elle n'est
+  // jamais passée par valider() → référence attribuée ici (datée de l'envoi),
+  // sinon le dossier Drive ne peut pas être nommé.
+  if (PHASE_INDEX[bdc.phase] >= PHASE_INDEX.acompte && !bdc.reference && bdc.statut !== 'annule') {
+    const date_validation = bdc.date_validation || bdc.date_envoi || bdc.date_creation || now();
+    const reference = genererReference(bdc, date_validation);
+    updateBdc(bdc.id, { reference, date_validation });
+    bdc.reference = reference; bdc.date_validation = date_validation;
+    journal(bdc.id, 'validation', `Référence ${reference} attribuée (commande antérieure au suivi)`, { reference });
+    drive.syncBdcSoon(bdc.id);
   }
   return bdc;
 }
@@ -327,6 +338,7 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
       connected: drive.isConnected(), folder_url: bdc.drive_url || null, folder_id: bdc.drive_folder_id || null,
       pending: documents.filter(d => !d.drive_file_id && !d.drive_error).length, errors: documents.filter(d => !d.drive_file_id && d.drive_error).length,
       synced: documents.filter(d => d.drive_file_id).length, folder_name: bdc.reference ? drive.folderNameFor(bdc) : null,
+      reason: !drive.isConfigured() ? 'Google Drive non configuré' : !drive.isConnected() ? 'Google Drive non connecté (Stock › Paramètres)' : !bdc.reference ? 'commande non validée : le dossier Drive est créé à la validation' : null,
     },
   };
 }
