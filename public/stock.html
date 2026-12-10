@@ -368,6 +368,35 @@
         <div id="driveStatus" style="padding:14px 18px;" class="sv-drive-status">Chargement…</div>
       </div>
 
+      <!-- 0b. Documents & mails du suivi de commande -->
+      <div class="group" id="mailsCard">
+        <div class="group-header">
+          <div>
+            <div class="name">0b. Documents &amp; mails des commandes</div>
+            <div class="stats">Utilisés par le modèle packing list + invoice (Buyer / Deliver to) et par les mails envoyés depuis le dossier de commande (transitaire, entrepôt VS, fournisseur, distributeur).</div>
+          </div>
+        </div>
+        <div style="padding:16px 18px;">
+          <div id="mailsStatus" class="sv-drive-status" style="margin-bottom:12px;">Chargement…</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+            <label>Société (Buyer sur l'invoice) <input type="text" data-param="societe_nom" placeholder="French Bandit SAS"></label>
+            <label>N° TVA intracom <input type="text" data-param="societe_tva" placeholder="FRxx xxx xxx xxx"></label>
+            <label style="grid-column:span 2;">Adresse société (une ligne par ligne) <textarea data-param="societe_adresse" rows="2" style="width:100%;box-sizing:border-box;"></textarea></label>
+            <label>N° EORI <input type="text" data-param="societe_eori"></label>
+            <label>Transitaire par défaut (email) <input type="email" data-param="transitaire_email" placeholder="si aucun contact transitaire sur la commande"></label>
+            <label>Email entrepôt VS (n° de réception) <input type="email" data-param="entrepot_vs_email" placeholder="arnaud@…"></label>
+            <label>Prénom du contact VS <input type="text" data-param="entrepot_vs_contact" placeholder="Arnaud"></label>
+            <label>Distributeur drop-ship (nom) <input type="text" data-param="distributeur_nom" placeholder="ELVETIS"></label>
+            <label>Email distributeur (avis de livraison) <input type="email" data-param="distributeur_email"></label>
+            <label style="grid-column:span 2;">Adresse de livraison distributeur <textarea data-param="distributeur_adresse" rows="2" style="width:100%;box-sizing:border-box;"></textarea></label>
+            <label>Reply-to des mails <input type="email" data-param="mail_reply_to" placeholder="ta boîte (défaut : destinataire des rapports)"></label>
+            <label>Copie cachée de chaque envoi <input type="email" data-param="mail_copie" placeholder="pour garder une trace dans ta boîte"></label>
+            <label style="grid-column:span 2;">Signature des mails <textarea data-param="mail_signature" rows="3" style="width:100%;box-sizing:border-box;" placeholder="Mathieu&#10;French Bandit · +33 …"></textarea></label>
+          </div>
+          <div class="sv-sub" style="margin-top:10px;">L'adresse de livraison VS (Deliver to) est celle de la carte 1 ci-dessous. Enregistre avec le bouton « Sauvegarder » de la carte 1.</div>
+        </div>
+      </div>
+
       <!-- 1. Adresse + contact + email -->
       <div class="group">
         <div class="group-header">
@@ -2941,7 +2970,7 @@
       const data = await res.json();
       const map = {};
       (data.items || []).forEach(p => { map[p.key] = p.value; });
-      document.querySelectorAll('#tab-parametres input[data-param]').forEach(input => {
+      document.querySelectorAll('#tab-parametres input[data-param], #tab-parametres textarea[data-param]').forEach(input => {
         const k = input.dataset.param;
         input.value = map[k] || '';
       });
@@ -2951,7 +2980,7 @@
       const msg = document.getElementById('paramsGlobauxMessage');
       msg.textContent = 'Sauvegarde…';
       msg.className = '';
-      const inputs = document.querySelectorAll('#tab-parametres input[data-param]');
+      const inputs = document.querySelectorAll('#tab-parametres input[data-param], #tab-parametres textarea[data-param]');
       let ok = 0, fail = 0;
       for (const input of inputs) {
         const k = input.dataset.param;

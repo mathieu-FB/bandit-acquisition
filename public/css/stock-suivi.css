@@ -179,6 +179,33 @@
 .sv-group-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .sv-group-form select { font: 400 13px var(--body); padding: 8px 10px; border: 1px solid var(--border-strong); background: #fff; min-width: 320px; }
 
+/* ---- Mails : composeur (dans #modal), liste des envois, relances ---- */
+.sv-compose { display: grid; gap: 10px; }
+.sv-compose label { display: grid; gap: 4px; font: 800 10.5px var(--display); text-transform: uppercase; letter-spacing: .12em; color: var(--text-secondary); }
+.sv-compose input, .sv-compose textarea { font: 400 13.5px var(--body); color: var(--charbon); padding: 8px 10px; border: 1px solid var(--border-strong); background: #fff; text-transform: none; letter-spacing: 0; width: 100%; box-sizing: border-box; }
+.sv-compose textarea { min-height: 220px; line-height: 1.5; resize: vertical; }
+.sv-compose .sv-compose-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sv-compose .sv-compose-meta { font-size: 12px; color: var(--text-secondary); display: flex; gap: 14px; flex-wrap: wrap; }
+.sv-compose .sv-compose-meta b { color: var(--charbon); font-weight: 700; }
+.sv-compose-warn { background: var(--jaune-soft); border-left: 4px solid var(--jaune); padding: 8px 10px; font-size: 12.5px; }
+.sv-compose-warn.err { background: var(--danger-bg, #FBE3E2); border-left-color: var(--danger, #C0392B); }
+.sv-compose-warn div + div { margin-top: 4px; }
+.sv-attach { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 10px; border: 1px dashed var(--border-strong); }
+.sv-attach label { display: inline-flex; gap: 6px; align-items: center; font: 400 13px var(--body); text-transform: none; letter-spacing: 0; color: var(--charbon); cursor: pointer; }
+.sv-attach label input { width: auto; }
+.sv-attach .sv-sub { width: 100%; }
+.sv-compose-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+.sv-signature { white-space: pre-line; font-size: 13px; color: var(--text-secondary); border-top: 1px solid var(--border); padding-top: 8px; }
+.sv-mails { list-style: none; margin: 0; padding: 0; }
+.sv-mails li { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; align-items: baseline; padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.sv-mails li:first-child { border-top: 0; }
+.sv-mails time { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.sv-mails .sv-mail-to { color: var(--text-secondary); font-size: 12px; }
+.sv-mails-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.sv-mail-tpls { display: flex; gap: 6px; flex-wrap: wrap; }
+.sv-chip .sv-relance { margin-left: 8px; font-weight: 800; color: var(--charbon); text-decoration: underline; white-space: nowrap; }
+.sv-chip .sv-relance.done { font-weight: 400; text-decoration: none; color: var(--text-secondary); }
+
 /* ---- Drive ---- */
 .sv-cloud { font-size: 12px; line-height: 1; text-decoration: none; padding: 0 2px; }
 .sv-cloud.ok { color: var(--green); }

@@ -22,8 +22,10 @@ const crypto = require('crypto');
 const cache = require('../cache');
 const stockDb = require('./db');
 const drive = require('./drive');
+const mails = require('./mails'); // modèles de mails, relances, digest (charge ce module en différé)
+const plInvoice = require('./pl-invoice');
 
-const TYPES = { stock: 'Stock VS', distributeur: 'Drop-ship distributeur' };
+const TYPES ={ stock: 'Stock VS', distributeur: 'Drop-ship distributeur' };
 const isDistrib = (b) => (b.type_commande || 'stock') === 'distributeur';
 const isStock = (b) => !isDistrib(b);
 
@@ -141,6 +143,7 @@ function init({ docsDir: dir }) {
   for (const [k, v] of Object.entries(SLA_DEFAULTS)) ins.run(k, String(v), now());
   // Migration : type déduit pour les commandes existantes (drop-ship si une commande distributeur était liée).
   db.exec(`UPDATE stock_bdc SET type_commande = CASE WHEN commande_distributeur_id IS NOT NULL THEN 'distributeur' ELSE 'stock' END WHERE type_commande IS NULL`);
+  mails.init({ db, docsDir }); // après la création des tables documents/journal qu'il lit
 
   st = {
     bdc: db.prepare(`SELECT * FROM stock_bdc WHERE id = ?`),
@@ -376,7 +379,7 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
   const followers = followersOf(id);
   const view = { ...bdc };
   if (leader) for (const f of SHIPMENT_FIELDS) view[f] = tb[f]; // champs d'expédition lus sur la porteuse
-  return {
+  return mails.decorate({
     bdc: { ...view, fournisseur_nom: fournisseur ? fournisseur.nom : null, fournisseur_code: fournisseurCode(fournisseur), type_commande: bdc.type_commande, type_label: TYPES[bdc.type_commande] || TYPES.stock },
     fournisseur,
     phase: bdc.phase, phase_label: phaseCur.label, jours_dans_phase: daysSince(bdc.phase_since),
@@ -401,7 +404,7 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
       shipment_fields: [...SHIPMENT_FIELDS], shipment_doc_types: [...SHIPMENT_DOC_TYPES], shipment_tasks: [...SHIPMENT_TASKS],
     },
     types: TYPES,
-  };
+  });
 }
 
 function listSuivi({ includeArchived = false } = {}) {
@@ -599,6 +602,26 @@ function archiver(id, { force = false } = {}) {
   return getSuivi(id);
 }
 
+// ---------- Génération du modèle packing list + invoice (XLSX) ----------
+// Une expédition = un classeur : toutes les commandes du groupe (porteuse + suiveuses),
+// une facture par fournisseur. Stocké comme document « modele_pl_invoice » (coche la tâche, part sur Drive).
+function genererPlInvoice(id) {
+  const bdc = loadBdc(id);
+  const leader = leaderOf(bdc) || bdc;
+  const groupe = [leader, ...followersOf(leader.id).map(f => loadBdc(f.id))];
+  const commandes = groupe.map(b => {
+    const f = stockDb.getFournisseurById(b.fournisseur_id) || { id: b.fournisseur_id, nom: '?' };
+    return { bdc: b, fournisseur: { ...f, code: fournisseurCode(f) }, lignes: stockDb.getBdcLignes(b.id) };
+  });
+  const params = Object.fromEntries(stockDb.listParametresGlobaux().map(p => [p.key, p.value]));
+  const out = plInvoice.build({ commandes, getRef: (sku) => stockDb.getReferentielSku(sku), params });
+  if (!out.nb_lignes) throw new Error('aucune ligne à expédier sur cette commande');
+  addDocument(id, { type: 'modele_pl_invoice', nom: out.filename, mime: out.mime, buffer: out.buffer });
+  const target = leaderOf(bdc) || bdc;
+  journal(target.id, 'generation', `Modèle packing list + invoice généré (${out.nb_lignes} ligne${out.nb_lignes > 1 ? 's' : ''}, ${groupe.length} commande${groupe.length > 1 ? 's' : ''})${out.manques.length ? ` — ${out.manques.length} SKU avec données manquantes` : ''}`, { manques: out.manques, feuilles: out.feuilles });
+  return { suivi: getSuivi(id), fichier: out.filename, manques: out.manques, nb_lignes: out.nb_lignes, feuilles: out.feuilles, totaux: out.totaux, commandes: groupe.map(refOf) };
+}
+
 // ---------- Expédition groupée ----------
 function grouperTransport(id, avecId) {
   const bdc = loadBdc(id);
@@ -634,6 +657,7 @@ module.exports = {
   init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS, TYPES,
   getSuivi, listSuivi, cockpitBlock, verifierPrix,
   setTache, addDocument, getDocumentFile, deleteDocument, setInfos, setContacts, valider, archiver,
-  grouperTransport, degrouperTransport,
+  grouperTransport, degrouperTransport, genererPlInvoice,
   fournisseurCode, genererReference,
+  journalExt: journal, // utilisé par ./mails
 };

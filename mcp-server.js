@@ -409,6 +409,38 @@ function register(app, { port, apiKey, db }) {
       async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/transport/degrouper`, {}); return okw({ transport: r.transport, phase: r.phase, prochaine_action: r.prochaine_action }, `BDC #${id} dégroupé`); },
       { write: true });
 
+    tool('stock_bdc_generer_pl_invoice', 'Génère le modèle packing list + commercial invoice (XLSX) de l\'expédition : toutes les commandes du groupe, une facture par fournisseur, adresses Buyer/Deliver to depuis les paramètres. Stocké comme document « modele_pl_invoice » (coche la tâche, part sur Drive). Renvoie les SKU aux données manquantes (désignation EN, HS code, origine, poids, colisage) à compléter dans le référentiel.',
+      { id: z.number().int() },
+      async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/documents/generer/pl-invoice`, {}); return okw({ fichier: r.fichier, nb_lignes: r.nb_lignes, feuilles: r.feuilles, totaux: r.totaux, commandes: r.commandes, manques: r.manques }, `BDC #${id} PL+invoice généré (${r.nb_lignes} lignes)`); },
+      { write: true });
+
+    tool('stock_mails_status', 'Configuration des mails du suivi de commande : SendGrid configuré ?, expéditeur, reply-to, copie, signature, modèles disponibles.', {},
+      () => get('/api/stock/mails/status'));
+
+    tool('stock_bdc_mail_preview', 'Aperçu d\'un mail pré-rempli depuis le dossier : destinataires (contacts du dossier / paramètres), sujet, corps, pièces jointes proposées (documents du dossier), avertissements (contact manquant, document absent, déjà envoyé). Modèles : demande_devis_transitaire, relance_devis_transitaire, numero_reception_vs (stock), carton_marks_fournisseur, relance_photo_carton_marks, avis_livraison_distributeur (drop-ship), libre.',
+      { id: z.number().int(), template: z.string() },
+      ({ id, template }) => get(`/api/stock/bdc/${id}/mails/preview`, { template }));
+
+    tool('stock_bdc_mail_send', 'Envoie un mail (SendGrid) depuis le dossier de commande, pièces jointes = documents du dossier (doc_ids). Les champs omis (to, cc, subject, body, doc_ids) sont repris de l\'aperçu du modèle. Un mail part réellement vers un tiers → confirm:true obligatoire après validation du contenu par l\'utilisateur. Les mails d\'expédition sont rattachés à la commande porteuse ; demande_devis_transitaire coche « envoyé au transitaire ».',
+      { id: z.number().int(), template: z.string(), to: z.array(z.string()).optional(), cc: z.array(z.string()).optional(), subject: z.string().optional(), body: z.string().optional(), doc_ids: z.array(z.number().int()).optional(), confirm: z.boolean().optional() },
+      async (args) => {
+        const nc = needConfirm(args); if (nc) return nc;
+        let { id, template, to, cc, subject, body, doc_ids } = args;
+        if (!to || !subject || !body || !doc_ids) {
+          const pv = await get(`/api/stock/bdc/${id}/mails/preview`, { template });
+          to = to || pv.to; cc = cc || pv.cc; subject = subject || pv.subject; body = body || pv.body;
+          doc_ids = doc_ids || pv.attachments.filter(a => a.selected).map(a => a.doc_id);
+        }
+        const r = await post(`/api/stock/bdc/${id}/mails/send`, { template, to, cc, subject, body, doc_ids });
+        return okw({ mail: r.mail, phase: r.suivi.phase, prochaine_action: r.suivi.prochaine_action }, `BDC #${id} mail ${template} → ${r.mail.to.join(', ')}`);
+      },
+      { write: true });
+
+    tool('stock_bdc_digest', 'Digest des points bloquants sur les commandes fournisseurs en cours (envoyé automatiquement chaque matin s\'il y en a) : send:false (défaut) renvoie le sujet et les commandes concernées sans envoyer ; send:true envoie l\'email au destinataire des alertes.',
+      { send: z.boolean().optional() },
+      async ({ send }) => { const r = await post('/api/stock/suivi/digest', undefined, { send: send ? '1' : undefined }); return okw(strip(r, ['html']), send ? 'digest envoyé' : 'dry-run digest'); },
+      { write: true });
+
     tool('drive_status', 'État de la connexion Google Drive (synchro des dossiers de commande) : configuré, connecté, compte, dossier racine, dernière erreur.', {},
       () => get('/api/drive/status'));
 
