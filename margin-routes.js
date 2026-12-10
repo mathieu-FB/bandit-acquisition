@@ -73,11 +73,15 @@ function register(app, h) {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
+  // Les mutations (params, objectifs, sync coûts, backfill) sont réservées à
+  // l'admin : un viewer (share token) ne doit pas pouvoir les déclencher.
+  const adminOnly = (req, res, next) => (req.userRole === 'admin' ? next() : res.status(403).json({ error: 'Accès admin requis' }));
+
   const syncCosts = async (req, res) => {
     try { res.json(await margin.syncProductCosts()); } catch (e) { res.status(500).json({ error: e.message }); }
   };
-  app.get('/api/margin/costs/sync', syncCosts);
-  app.post('/api/margin/costs/sync', syncCosts);
+  app.get('/api/margin/costs/sync', adminOnly, syncCosts);
+  app.post('/api/margin/costs/sync', adminOnly, syncCosts);
   app.get('/api/margin/costs/stats', (req, res) => res.json(margin.costStats()));
 
   // Re-télécharge une plage de jours (lignes de commande incluses)
@@ -92,16 +96,16 @@ function register(app, h) {
       res.json({ ok: true, days: days.length, ...ecomContribution(start, end) });
     } catch (e) { res.status(500).json({ error: e.message }); }
   };
-  app.get('/api/margin/backfill', backfill);
-  app.post('/api/margin/backfill', backfill);
+  app.get('/api/margin/backfill', adminOnly, backfill);
+  app.post('/api/margin/backfill', adminOnly, backfill);
 
   app.get('/api/params', (req, res) => res.json({ params: margin.getParams(), labels: margin.PARAM_LABELS }));
-  app.put('/api/params', (req, res) => {
+  app.put('/api/params', adminOnly, (req, res) => {
     try { res.json({ params: margin.setParams(req.body || {}), labels: margin.PARAM_LABELS }); } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
   app.get('/api/objectives/all', (req, res) => res.json({ objectives: margin.getObjectives() }));
-  app.put('/api/objectives/all', (req, res) => {
+  app.put('/api/objectives/all', adminOnly, (req, res) => {
     try {
       const list = margin.setObjectives((req.body && req.body.objectives) || []);
       margin.applyObjectivesTo(h.objectiveStores);

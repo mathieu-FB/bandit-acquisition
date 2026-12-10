@@ -223,6 +223,37 @@ function install(app, { db, publicUrl, resourcePath = '/mcp', adminPassword, aut
     res.redirect(302, redirect.href);
   });
 
+  // ---------- entretien + administration ----------
+  // Clients DCR sans aucun token émis depuis > 24 h : flow abandonné ou test → purge.
+  const stAdmin = {
+    purgeStale: db.prepare(`DELETE FROM oauth_clients WHERE created_at < ? AND client_id NOT IN (SELECT DISTINCT client_id FROM oauth_tokens)`),
+    listClients: db.prepare(`SELECT c.client_id, c.client_name, c.created_at,
+      (SELECT COUNT(*) FROM oauth_tokens t WHERE t.client_id = c.client_id AND t.type = 'refresh' AND t.revoked = 0 AND t.expires_at > ?) AS sessions_actives,
+      (SELECT MAX(created_at) FROM oauth_tokens t WHERE t.client_id = c.client_id) AS dernier_token
+      FROM oauth_clients c ORDER BY c.created_at DESC`),
+    revokeAll: db.prepare(`UPDATE oauth_tokens SET revoked = 1 WHERE revoked = 0`),
+  };
+  const purgeStaleClients = () => {
+    const n = stAdmin.purgeStale.run(now() - 86400).changes;
+    if (n) console.log(`[MCP OAuth] ${n} client(s) DCR sans token purgé(s)`);
+  };
+  purgeStaleClients();
+  setInterval(purgeStaleClients, 24 * 3600 * 1000).unref();
+
+  // Routes admin — à monter APRÈS le middleware d'auth du dashboard (qui pose
+  // req.userRole), contrairement aux endpoints OAuth publics ci-dessus.
+  function registerAdminRoutes(target) {
+    const adminOnly = (req, res, next) => (req.userRole === 'admin' ? next() : res.status(403).json({ error: 'Accès admin requis' }));
+    target.get('/api/mcp/oauth/clients', adminOnly, (req, res) => {
+      res.json({ clients: stAdmin.listClients.all(now()).map(c => ({ ...c, sessions_actives: Number(c.sessions_actives) })) });
+    });
+    // Révoque toutes les sessions OAuth (ex. après changement d'ADMIN_PASSWORD).
+    // GET accepté pour déclenchement depuis le navigateur, comme les autres actions admin.
+    const revokeAll = (req, res) => { const n = stAdmin.revokeAll.run().changes; console.log(`[MCP OAuth] revoke-all : ${n} token(s)`); res.json({ ok: true, revoked: n }); };
+    target.get('/api/mcp/oauth/revoke-all', adminOnly, revokeAll);
+    target.post('/api/mcp/oauth/revoke-all', adminOnly, revokeAll);
+  }
+
   const bearer = requireBearerAuth({
     verifier: provider,
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceUrl),
@@ -230,7 +261,7 @@ function install(app, { db, publicUrl, resourcePath = '/mcp', adminPassword, aut
   });
 
   console.log(`[MCP OAuth] actif — issuer ${issuerUrl.href}, resource ${resourceUrl.href}`);
-  return { bearer, provider };
+  return { bearer, provider, registerAdminRoutes };
 }
 
 // ---------- pages HTML ----------

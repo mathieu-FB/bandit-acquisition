@@ -8466,6 +8466,7 @@ subscribers.register(app);
 // Serveur MCP (pilotage depuis Claude) — actif seulement si MCP_API_KEY est définie.
 if (MCP_API_KEY) {
   require('./mcp-server').register(app, { port: PORT, apiKey: MCP_API_KEY, db: cache.getDb() });
+  if (mcpOAuth) mcpOAuth.registerAdminRoutes(app); // après le middleware d'auth (req.userRole)
   console.log('[MCP] Serveur MCP actif sur POST /mcp');
 } else {
   console.log('[MCP] MCP_API_KEY absente — /mcp désactivé');
