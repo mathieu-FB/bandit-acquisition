@@ -32,7 +32,8 @@ stockDb.init();
 margin.init();
 subscribers.init();
 
-app.set('trust proxy', true);
+// 1 seul proxy devant l'app (Railway) : req.ip = vrai client, non spoofable via X-Forwarded-For.
+app.set('trust proxy', 1);
 app.use(express.json());
 
 // ============================================================
@@ -151,6 +152,20 @@ function savBasicAuth(req, res, next) {
   return next();
 }
 
+// OAuth 2.1 pour /mcp (claude.ai web/mobile/Desktop via connecteurs).
+// Monté AVANT le middleware d'auth : /.well-known/*, /register, /authorize,
+// /oauth/login, /token, /revoke sont publics par construction.
+// Nécessite PUBLIC_URL (issuer) + ADMIN_PASSWORD (page de login).
+const PUBLIC_URL = process.env.PUBLIC_URL || '';
+let mcpOAuth = null;
+if (MCP_API_KEY && PUBLIC_URL && ADMIN_PASSWORD) {
+  try {
+    mcpOAuth = require('./mcp-oauth').install(app, { db: cache.getDb(), publicUrl: PUBLIC_URL, resourcePath: '/mcp', adminPassword: ADMIN_PASSWORD, authSecret: AUTH_SECRET });
+  } catch (e) { console.error('[MCP OAuth] installation échouée:', e.message); }
+} else if (MCP_API_KEY) {
+  console.log('[MCP OAuth] désactivé — PUBLIC_URL ou ADMIN_PASSWORD manquant (clé API seule)');
+}
+
 // Auth middleware — protects all pages and API
 app.use((req, res, next) => {
   // Allow auth endpoints
@@ -168,11 +183,18 @@ app.use((req, res, next) => {
     req.userRole = 'admin';
     req.userTabs = ['all'];
     req.viaApiKey = true;
+    req.authVia = 'apikey';
     return next();
   }
-  // /mcp sans clé valide → 401 JSON (jamais de redirect login pour un client MCP).
+  // /mcp sans clé : access token OAuth (401 + WWW-Authenticate sinon — jamais de redirect login).
   if (req.path === '/mcp' || req.path.startsWith('/mcp/')) {
-    return res.status(401).json({ error: 'Non autorisé' });
+    if (!mcpOAuth) return res.status(401).json({ error: 'Non autorisé' });
+    return mcpOAuth.bearer(req, res, () => {
+      req.userRole = 'admin';
+      req.userTabs = ['all'];
+      req.authVia = 'oauth';
+      next();
+    });
   }
 
   const cookies = parseCookies(req);
