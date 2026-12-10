@@ -150,6 +150,7 @@ function init({ docsDir: dir }) {
   for (const [k, v] of Object.entries(SLA_DEFAULTS)) ins.run(k, String(v), now());
   // Migration : type déduit pour les commandes existantes (drop-ship si une commande distributeur était liée).
   db.exec(`UPDATE stock_bdc SET type_commande = CASE WHEN commande_distributeur_id IS NOT NULL THEN 'distributeur' ELSE 'stock' END WHERE type_commande IS NULL`);
+  migrerProductionEnCours();
   mails.init({ db, docsDir }); // après la création des tables documents/journal qu'il lit
 
   st = {
@@ -250,6 +251,21 @@ const labelOf = (t, bdc) => typeof t.label === 'function' ? t.label(bdc) : t.lab
 
 // Aligne la phase stockée avec le statut (ex. réception saisie par l'écran
 // existant → phase "reception") et initialise les BDC antérieurs au suivi.
+// Migration unique (10/12/2026) : la phase « Production en cours » a été insérée avant « Production terminée ».
+// Les commandes déjà en « production » sans confirmation de fin de production y sont ramenées.
+function migrerProductionEnCours() {
+  const FLAG = 'suivi_migration_production_en_cours';
+  if (stockDb.getParametreGlobal(FLAG)) return 0;
+  const rows = db.prepare(`SELECT id FROM stock_bdc WHERE phase = 'production' AND statut != 'annule'
+    AND id NOT IN (SELECT bdc_id FROM stock_bdc_taches WHERE code = 'production_terminee' AND statut IN ('done', 'na'))`).all();
+  const upd = db.prepare(`UPDATE stock_bdc SET phase = 'production_en_cours', phase_since = ? WHERE id = ?`);
+  const jr = db.prepare(`INSERT INTO stock_bdc_journal (bdc_id, ts, kind, message, meta) VALUES (?, ?, 'phase', ?, NULL)`);
+  db.transaction(() => { for (const r of rows) { upd.run(now(), r.id); jr.run(r.id, now(), 'Phase « Production en cours » (nouvelle étape insérée avant « Production terminée » : confirmation de fin de production attendue)'); } })();
+  stockDb.setParametreGlobal(FLAG, String(now()));
+  if (rows.length) console.log(`[Suivi] ${rows.length} commande(s) ramenée(s) en « Production en cours »`);
+  return rows.length;
+}
+
 function syncPhase(bdc) {
   const implied = STATUT_TO_PHASE[bdc.statut] || 'validation';
   const cur = bdc.phase && PHASE_INDEX[bdc.phase] !== undefined ? bdc.phase : null;
@@ -734,7 +750,7 @@ module.exports = {
   init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS, TYPES,
   getSuivi, listSuivi, cockpitBlock, verifierPrix,
   setTache, addDocument, getDocumentFile, deleteDocument, setInfos, setContacts, valider, archiver,
-  grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks, supprimerBdc, purger,
+  grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks, supprimerBdc, purger, migrerProductionEnCours,
   fournisseurCode, genererReference,
   journalExt: journal, // utilisé par ./mails
 };
