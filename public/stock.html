@@ -136,7 +136,6 @@
         <button class="subtab-btn" data-subtab="nouveau">Nouvelle commande</button>
         <button class="subtab-btn" data-subtab="en-cours">BDC en cours</button>
         <button class="subtab-btn" data-subtab="historique">Historique BDC</button>
-        <button class="subtab-btn" data-subtab="distributeurs">Commandes distributeurs</button>
         <button class="subtab-btn" data-subtab="assignations">Assignations SKU</button>
       </nav>
 
@@ -157,6 +156,31 @@
       </section>
 
       <section id="subtab-nouveau" hidden>
+        <div class="group">
+          <div class="group-header">
+            <div>
+              <div class="name">0. Type de commande</div>
+              <div class="stats">Stock VS : la marchandise entre dans le stock VS. Drop-ship : le fournisseur livre directement le distributeur (ELVETIS), sans toucher au stock VS.</div>
+            </div>
+          </div>
+          <div style="padding:16px 18px;">
+            <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;">
+              <label style="display:inline-flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px;color:var(--charbon);"><input type="radio" name="newBdcType" value="stock" checked> Stock VS</label>
+              <label style="display:inline-flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px;color:var(--charbon);"><input type="radio" name="newBdcType" value="distributeur"> Drop-ship distributeur (ELVETIS)</label>
+            </div>
+            <div id="newBdcDistribFields" hidden style="margin-top:12px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;align-items:end;">
+              <label>Distributeur <input type="text" id="newBdcDistribNom" value="ELVETIS"></label>
+              <label>N° de commande ELVETIS <input type="text" id="newBdcDistribNumero" placeholder="n° du bon de commande distributeur"></label>
+              <label>Livraison prévue chez le distributeur <input type="date" id="newBdcDistribDate"></label>
+              <div style="grid-column:1/-1;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <input type="file" id="newBdcCsvElvetis" accept=".csv,text/csv" hidden>
+                <button class="action-btn" id="btnImportCsvElvetis" type="button">Importer le CSV ELVETIS (lignes + n° de commande)</button>
+                <span class="sv-sub" id="newBdcCsvMsg"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="group">
           <div class="group-header">
             <div>
@@ -1729,6 +1753,17 @@
       });
       const data = await res.json();
       if (!res.ok) { showMsg(`Erreur: ${data.error}`, 'error'); return; }
+      // Type de commande + infos distributeur (suivi) — enregistrés après création.
+      try {
+        const type = (document.querySelector('input[name=newBdcType]:checked') || {}).value || 'stock';
+        const infos = { type_commande: type };
+        if (type === 'distributeur') {
+          infos.distributeur_nom = document.getElementById('newBdcDistribNom').value.trim() || 'ELVETIS';
+          infos.distributeur_numero = document.getElementById('newBdcDistribNumero').value.trim() || null;
+          infos.distributeur_date_livraison = document.getElementById('newBdcDistribDate').value || null;
+        }
+        await fetch(`/api/stock/bdc/${data.id}/infos`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(infos) });
+      } catch (e) { console.warn('[BDC] type/infos:', e); }
       showMsg(`✓ BDC créé: ${data.numero}`, 'success');
       // Reset form
       NEW_BDC_LINES = [];
@@ -1742,6 +1777,37 @@
         document.querySelector('#tab-bdc .subtab-btn[data-subtab="en-cours"]').click();
       }, 800);
     }
+
+    // Type de commande (nouvelle commande) : affiche les champs distributeur en drop-ship.
+    document.querySelectorAll('input[name=newBdcType]').forEach(r => r.addEventListener('change', () => {
+      document.getElementById('newBdcDistribFields').hidden = r.value !== 'distributeur' || !r.checked;
+    }));
+    // Import du CSV ELVETIS : lignes (SKU / qté) + n° de commande → pré-remplit la nouvelle commande.
+    document.getElementById('btnImportCsvElvetis').addEventListener('click', () => document.getElementById('newBdcCsvElvetis').click());
+    document.getElementById('newBdcCsvElvetis').addEventListener('change', async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      const msg = document.getElementById('newBdcCsvMsg'); msg.textContent = 'Lecture du CSV…';
+      try {
+        const fd = new FormData(); fd.append('csv', file);
+        const res = await fetch('/api/stock/bdc/parse-csv-fournisseur', { method: 'POST', body: fd, credentials: 'same-origin' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'parse impossible');
+        let added = 0, unknown = 0;
+        for (const r of data.rows || []) {
+          if (!r.sku || !(r.qte_commandee > 0)) continue;
+          if (!r.in_referentiel) unknown++;
+          const existing = NEW_BDC_LINES.find(l => l.sku === r.sku);
+          if (existing) existing.qte_commandee += r.qte_commandee;
+          else NEW_BDC_LINES.push({ sku: r.sku, nom_court: r.nom_ref || r.nom_csv || '', qte_commandee: r.qte_commandee, pa_unitaire: r.pa_vs || 0 });
+          added++;
+        }
+        if (data.numero_commande && !document.getElementById('newBdcDistribNumero').value) document.getElementById('newBdcDistribNumero').value = data.numero_commande;
+        if (!document.getElementById('newBdcNom').value && data.numero_commande) document.getElementById('newBdcNom').value = `Drop-ship ELVETIS ${data.numero_commande}`;
+        renderNewBdcLines();
+        msg.textContent = `${added} ligne(s) importée(s)${unknown ? ` · ${unknown} SKU inconnu(s) du référentiel` : ''}${data.numero_commande ? ` · n° ${data.numero_commande}` : ''}`;
+      } catch (err) { msg.textContent = 'Erreur : ' + err.message; }
+      e.target.value = '';
+    });
 
     function showMsg(msg, cls) {
       const el = document.getElementById('newBdcMessage');

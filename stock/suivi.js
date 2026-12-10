@@ -6,9 +6,14 @@
 //   doc    → cochée quand un document du type attendu est déposé
 //   saisie → cochée quand les champs attendus sont renseignés
 //   action → case manuelle (avec éventuellement une aide : bouton côté UI)
-// Une tâche peut être N/A. Une phase avance quand toutes ses tâches sont
-// done ou na ; le statut BDC existant suit (stock projeté, ETA inchangés).
+// Une tâche peut être N/A, ou ne pas s'appliquer selon le type de commande
+// (stock VS / drop-ship distributeur). Une phase avance quand toutes ses
+// tâches sont done ou na ; le statut BDC existant suit (stock projeté, ETA).
 // Validation (phase 1 → 2) et archivage (6 → 7) sont des actions explicites.
+//
+// Expédition groupée : une commande peut suivre une commande « porteuse »
+// (transport_bdc_id). Les tâches, documents, champs et contacts de niveau
+// expédition vivent sur la porteuse et sont lus/écrits à travers elle.
 // ============================================================
 
 const fs = require('fs');
@@ -18,20 +23,26 @@ const cache = require('../cache');
 const stockDb = require('./db');
 const drive = require('./drive');
 
+const TYPES = { stock: 'Stock VS', distributeur: 'Drop-ship distributeur' };
+const isDistrib = (b) => (b.type_commande || 'stock') === 'distributeur';
+const isStock = (b) => !isDistrib(b);
+
 const DOC_TYPES = {
   proforma: { label: 'Proforma / facture finale fournisseur' },
   avis_virement_acompte: { label: 'Avis de virement — acompte' },
   packing_list: { label: 'Packing list fournisseur' },
-  modele_pl_invoice: { label: 'Modèle packing list + invoice (transitaire)' },
-  devis_transitaire: { label: 'Devis transitaire validé' },
+  modele_pl_invoice: { label: 'Modèle packing list + invoice (transitaire)', shipment: true },
+  devis_transitaire: { label: 'Devis transitaire validé', shipment: true },
   avis_virement_complement: { label: 'Avis de virement — complément' },
   carton_marks: { label: 'Carton marks' },
   photo_carton_marks: { label: 'Photo des carton marks' },
   confirmation_reception: { label: 'Confirmation de réception (entrepôt)' },
-  facture_transitaire: { label: 'Facture finale transitaire' },
-  facture_stock: { label: 'Facture stock (VS) / distributeur (ELVETIS)' },
-  ima: { label: 'IMA (déclaration douane)' },
+  facture_transitaire: { label: 'Facture finale transitaire', shipment: true },
+  facture_stock: { label: 'Facture stock (VS) / distributeur (ELVETIS)', labelFor: (b) => isDistrib(b) ? 'Facture distributeur (ELVETIS)' : 'Facture stock (VS)' },
+  ima: { label: 'IMA (déclaration douane)', shipment: true },
 };
+const SHIPMENT_DOC_TYPES = new Set(Object.entries(DOC_TYPES).filter(([, v]) => v.shipment).map(([k]) => k));
+const SHIPMENT_FIELDS = new Set(['mode_transport', 'transport_infos', 'etd', 'date_eta', 'date_demande_devis', 'numero_reception_vs']);
 
 const PHASES = [
   { code: 'validation', label: 'Validation', statut: 'brouillon', taches: [
@@ -40,39 +51,41 @@ const PHASES = [
   { code: 'acompte', label: 'Acompte payé', statut: 'confirme', taches: [
     { code: 'proforma', label: 'Proforma stockée', type: 'doc', doc: 'proforma' },
     { code: 'avis_acompte', label: 'Avis de virement de l\'acompte stocké', type: 'doc', doc: 'avis_virement_acompte', champs: ['acompte_montant', 'acompte_date'] },
-    { code: 'cmd_distributeur', label: 'Commande distributeur saisie (si applicable)', type: 'action', na_default: b => !b.commande_distributeur_id, auto: b => !!b.commande_distributeur_id, aide: 'commande_distributeur' },
+    { code: 'infos_distributeur', label: 'Commande ELVETIS renseignée (n° de commande, date de livraison)', type: 'saisie', champs: ['distributeur_numero'], applies: isDistrib, aide: 'distributeur' },
   ] },
   { code: 'production', label: 'Production terminée', statut: 'confirme', taches: [
     { code: 'packing_list', label: 'Packing list fournisseur reçue et stockée', type: 'doc', doc: 'packing_list' },
-    { code: 'modele_pl_invoice', label: 'Modèle packing list + invoice pour le transitaire', type: 'doc', doc: 'modele_pl_invoice', aide: 'generer_pl_invoice' },
-    { code: 'envoye_transitaire', label: 'Envoyé au transitaire pour devis', type: 'action', aide: 'mail_transitaire', date: 'date_demande_devis' },
+    { code: 'modele_pl_invoice', label: 'Modèle packing list + invoice pour le transitaire', type: 'doc', doc: 'modele_pl_invoice', aide: 'generer_pl_invoice', shipment: true },
+    { code: 'envoye_transitaire', label: 'Envoyé au transitaire pour devis', type: 'action', aide: 'mail_transitaire', date: 'date_demande_devis', shipment: true },
   ] },
   { code: 'devis_transit', label: 'Devis transitaire validé', statut: 'confirme', taches: [
-    { code: 'devis_transitaire', label: 'Devis transitaire validé stocké', type: 'doc', doc: 'devis_transitaire' },
-    { code: 'numero_reception_vs', label: 'Mail copie Arnaud (VS) → numéro de réception obtenu', type: 'saisie', champs: ['numero_reception_vs'], aide: 'mail_arnaud' },
+    { code: 'devis_transitaire', label: 'Devis transitaire validé stocké', type: 'doc', doc: 'devis_transitaire', shipment: true },
+    { code: 'numero_reception_vs', label: 'Mail copie Arnaud (VS) → numéro de réception obtenu', type: 'saisie', champs: ['numero_reception_vs'], aide: 'mail_arnaud', applies: isStock, shipment: true },
     { code: 'avis_complement', label: 'Complément payé au fournisseur — avis de virement stocké', type: 'doc', doc: 'avis_virement_complement', champs: ['complement_montant', 'complement_date'] },
-    { code: 'contacts_transitaire', label: 'Personnes en charge chez le transitaire enregistrées', type: 'saisie', contacts: 'transitaire' },
+    { code: 'contacts_transitaire', label: 'Personnes en charge chez le transitaire enregistrées', type: 'saisie', contacts: 'transitaire', shipment: true },
     { code: 'carton_marks', label: 'Carton marks générés et envoyés au fournisseur', type: 'doc', doc: 'carton_marks', aide: 'carton_marks' },
     { code: 'photo_carton_marks', label: 'Photo des carton marks validée', type: 'action', doc_optionnel: 'photo_carton_marks' },
   ] },
   { code: 'transit', label: 'En transit', statut: 'expedie', taches: [
-    { code: 'infos_transport', label: 'Infos de livraison saisies (mode, date théorique de réception)', type: 'saisie', champs: ['mode_transport', 'date_eta'] },
+    { code: 'infos_transport', label: 'Infos de livraison saisies (mode, date théorique de réception)', type: 'saisie', champs: ['mode_transport', 'date_eta'], shipment: true },
     // L'événement physique qui clôt le transit ; auto-coché par la saisie de réception existante.
     { code: 'arrivee', label: 'Marchandise arrivée (réception physique)', type: 'action', auto: b => !!b.date_reception_reelle, aide: 'receptionner' },
   ] },
   { code: 'reception', label: 'Marchandise reçue', statut: 'receptionne', taches: [
-    { code: 'reception_vs', label: 'Réception et quantités confirmées — VS', type: 'action', doc_optionnel: 'confirmation_reception' },
-    { code: 'reception_elvetis', label: 'Réception et quantités confirmées — ELVETIS', type: 'action', na_default: b => !b.commande_distributeur_id, doc_optionnel: 'confirmation_reception' },
+    { code: 'reception_vs', label: 'Réception et quantités confirmées — VS', type: 'action', doc_optionnel: 'confirmation_reception', applies: isStock },
+    { code: 'reception_elvetis', label: 'Réception et quantités confirmées — ELVETIS', type: 'action', doc_optionnel: 'confirmation_reception', applies: isDistrib },
     { code: 'quantites_recues', label: 'Quantités reçues saisies sur le BDC', type: 'action', auto: b => !!b.date_reception_reelle, aide: 'receptionner' },
-    { code: 'facture_transitaire', label: 'Facture transitaire stockée', type: 'doc', doc: 'facture_transitaire' },
+    { code: 'facture_transitaire', label: 'Facture transitaire stockée', type: 'doc', doc: 'facture_transitaire', shipment: true },
     { code: 'solde_fournisseur', label: 'Ajustement final fournisseur mis en paiement (si écart)', type: 'action', na_default: () => true },
-    { code: 'facture_stock', label: 'Facture stock (VS) ou distributeur (ELVETIS) créée et stockée', type: 'doc', doc: 'facture_stock' },
-    { code: 'ima', label: 'IMA (déclaration douane) stockée', type: 'doc', doc: 'ima' },
+    { code: 'facture_stock', label: (b) => isDistrib(b) ? 'Facture distributeur ELVETIS créée et stockée' : 'Facture stock VS créée et stockée', type: 'doc', doc: 'facture_stock' },
+    { code: 'ima', label: 'IMA (déclaration douane) stockée', type: 'doc', doc: 'ima', shipment: true },
   ] },
   { code: 'archive', label: 'Archivée', statut: 'archive', taches: [] },
 ];
 const PHASE_INDEX = Object.fromEntries(PHASES.map((p, i) => [p.code, i]));
 const STATUT_TO_PHASE = { brouillon: 'validation', envoye: 'acompte', confirme: 'acompte', expedie: 'transit', receptionne: 'reception', archive: 'archive' };
+const ALL_TASKS = PHASES.flatMap(p => p.taches);
+const SHIPMENT_TASKS = new Set(ALL_TASKS.filter(t => t.shipment).map(t => t.code));
 
 const SLA_DEFAULTS = {
   suivi_sla_devis_transitaire_j: 5,
@@ -82,8 +95,9 @@ const SLA_DEFAULTS = {
   suivi_ecart_prix_pct: 5,
 };
 const INFO_FIELDS = ['mode_transport', 'transport_infos', 'etd', 'date_eta', 'numero_reception_vs', 'commande_distributeur_id',
-  'acompte_montant', 'acompte_date', 'complement_montant', 'complement_date', 'complement_echeance', 'date_demande_devis', 'drive_url', 'notes'];
-const DATE_FIELDS = new Set(['etd', 'date_eta', 'acompte_date', 'complement_date', 'complement_echeance', 'date_demande_devis']);
+  'acompte_montant', 'acompte_date', 'complement_montant', 'complement_date', 'complement_echeance', 'date_demande_devis', 'drive_url', 'notes',
+  'type_commande', 'distributeur_nom', 'distributeur_numero', 'distributeur_date_livraison'];
+const DATE_FIELDS = new Set(['etd', 'date_eta', 'acompte_date', 'complement_date', 'complement_echeance', 'date_demande_devis', 'distributeur_date_livraison']);
 const MAX_DOC_BYTES = 20 * 1024 * 1024;
 const ALLOWED_MIME = /^(application\/pdf|image\/(png|jpeg|jpg|webp|heic)|application\/vnd\.openxmlformats-officedocument\.(spreadsheetml\.sheet|wordprocessingml\.document)|application\/vnd\.ms-excel|application\/msword|text\/csv)$/;
 
@@ -105,6 +119,7 @@ function init({ docsDir: dir }) {
     'reference TEXT', 'phase TEXT', 'phase_since INTEGER', 'date_validation INTEGER', 'mode_transport TEXT', 'transport_infos TEXT',
     'etd INTEGER', 'numero_reception_vs TEXT', 'commande_distributeur_id INTEGER', 'acompte_montant REAL', 'acompte_date INTEGER',
     'complement_montant REAL', 'complement_date INTEGER', 'complement_echeance INTEGER', 'date_demande_devis INTEGER', 'archived_at INTEGER', 'drive_url TEXT', 'drive_folder_id TEXT',
+    'type_commande TEXT', 'distributeur_nom TEXT', 'distributeur_numero TEXT', 'distributeur_date_livraison INTEGER', 'transport_bdc_id INTEGER',
   ].forEach(col => safeAlter(`ALTER TABLE stock_bdc ADD COLUMN ${col}`));
   safeAlter(`ALTER TABLE stock_fournisseurs ADD COLUMN code TEXT`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_bdc_reference ON stock_bdc(reference)`);
@@ -124,10 +139,13 @@ function init({ docsDir: dir }) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_stock_bdc_journal_bdc ON stock_bdc_journal(bdc_id, ts)`);
   const ins = db.prepare(`INSERT INTO stock_parametres_globaux (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING`);
   for (const [k, v] of Object.entries(SLA_DEFAULTS)) ins.run(k, String(v), now());
+  // Migration : type déduit pour les commandes existantes (drop-ship si une commande distributeur était liée).
+  db.exec(`UPDATE stock_bdc SET type_commande = CASE WHEN commande_distributeur_id IS NOT NULL THEN 'distributeur' ELSE 'stock' END WHERE type_commande IS NULL`);
 
   st = {
     bdc: db.prepare(`SELECT * FROM stock_bdc WHERE id = ?`),
     allBdc: db.prepare(`SELECT * FROM stock_bdc WHERE statut != 'annule' ORDER BY created_at DESC`),
+    followers: db.prepare(`SELECT id, reference, numero, nom, fournisseur_id FROM stock_bdc WHERE transport_bdc_id = ? AND statut != 'annule' ORDER BY id`),
     setBdc: (fields) => db.prepare(`UPDATE stock_bdc SET ${fields.map(f => `${f} = @${f}`).join(', ')}, updated_at = @updated_at WHERE id = @id`),
     maxRef: db.prepare(`SELECT reference FROM stock_bdc WHERE reference LIKE ? ORDER BY reference DESC LIMIT 1`),
     taches: db.prepare(`SELECT * FROM stock_bdc_taches WHERE bdc_id = ?`),
@@ -144,6 +162,8 @@ function init({ docsDir: dir }) {
     delDoc: db.prepare(`DELETE FROM stock_bdc_documents WHERE id = ? AND bdc_id = ?`),
     contacts: db.prepare(`SELECT id, role, nom, email, tel FROM stock_bdc_contacts WHERE bdc_id = ? ORDER BY role, id`),
     delContacts: db.prepare(`DELETE FROM stock_bdc_contacts WHERE bdc_id = ?`),
+    delContactsRole: db.prepare(`DELETE FROM stock_bdc_contacts WHERE bdc_id = ? AND role = ?`),
+    delContactsNotRole: db.prepare(`DELETE FROM stock_bdc_contacts WHERE bdc_id = ? AND role != ?`),
     insContact: db.prepare(`INSERT INTO stock_bdc_contacts (bdc_id, role, nom, email, tel) VALUES (?, ?, ?, ?, ?)`),
     journal: db.prepare(`SELECT id, ts, kind, message, meta FROM stock_bdc_journal WHERE bdc_id = ? ORDER BY ts DESC, id DESC LIMIT ?`),
     lastActivity: db.prepare(`SELECT MAX(ts) AS ts FROM stock_bdc_journal WHERE bdc_id = ?`),
@@ -182,6 +202,7 @@ function toMs(v) {
 }
 const toDay = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : null);
 const daysSince = (ms) => (ms ? Math.floor((now() - ms) / DAY) : null);
+const refOf = (b) => b ? (b.reference || b.numero) : null;
 function journal(bdcId, kind, message, meta) {
   st.insJournal.run(bdcId, now(), kind, message, meta ? JSON.stringify(meta) : null);
 }
@@ -211,6 +232,11 @@ function loadBdc(id) {
   if (!bdc) throw new Error(`BDC introuvable: ${id}`);
   return bdc;
 }
+// Porteuse d'expédition : la commande dont on lit/écrit les éléments de niveau expédition.
+function leaderOf(bdc) { return bdc.transport_bdc_id ? (st.bdc.get(bdc.transport_bdc_id) || null) : null; }
+function followersOf(id) { return st.followers.all(id); }
+const applies = (t, bdc) => !t.applies || t.applies(bdc);
+const labelOf = (t, bdc) => typeof t.label === 'function' ? t.label(bdc) : t.label;
 
 // Aligne la phase stockée avec le statut (ex. réception saisie par l'écran
 // existant → phase "reception") et initialise les BDC antérieurs au suivi.
@@ -222,6 +248,7 @@ function syncPhase(bdc) {
     if (cur) journal(bdc.id, 'phase', `Phase « ${PHASES[PHASE_INDEX[implied]].label} » (statut ${bdc.statut})`);
     bdc.phase = implied; bdc.phase_since = now();
   }
+  if (!bdc.type_commande) { bdc.type_commande = bdc.commande_distributeur_id ? 'distributeur' : 'stock'; updateBdc(bdc.id, { type_commande: bdc.type_commande }); }
   // Commande antérieure au suivi, déjà au-delà de la validation : elle n'est
   // jamais passée par valider() → référence attribuée ici (datée de l'envoi),
   // sinon le dossier Drive ne peut pas être nommé.
@@ -236,7 +263,17 @@ function syncPhase(bdc) {
   return bdc;
 }
 
-function tacheEffective(bdc, t, rows, docsByType, contacts) {
+// Contexte d'évaluation d'une commande : ses propres tâches/docs/contacts.
+function ownCtx(bdc) {
+  const rows = Object.fromEntries(st.taches.all(bdc.id).map(r => [r.code, r]));
+  const documents = st.docs.all(bdc.id);
+  const docsByType = {};
+  documents.forEach(d => { (docsByType[d.type] = docsByType[d.type] || []).push(d); });
+  return { bdc, rows, documents, docsByType, contacts: st.contacts.all(bdc.id) };
+}
+
+function tacheEffective(t, ctx) {
+  const { bdc, rows, docsByType, contacts } = ctx;
   const row = rows[t.code];
   if (row && row.statut === 'na') return { statut: 'na', done_at: row.done_at, note: row.note };
   let satisfied = false;
@@ -263,13 +300,13 @@ function verifierPrix(bdc) {
   return { seuil_pct: seuil, lignes, nb_alertes: lignes.filter(l => l.alerte).length, nb_sans_reference: lignes.filter(l => l.prix_reference == null).length };
 }
 
-function computeBloquants(bdc, phases, docsByType, lastActivityTs) {
+function computeBloquants(bdc, tb, phases, docsByTypeShip, lastActivityTs) {
   const b = [];
   const cur = bdc.phase;
   const idx = PHASE_INDEX[cur];
   const tache = (phaseCode, code) => (phases.find(p => p.code === phaseCode) || { taches: [] }).taches.find(t => t.code === code);
-  if (idx >= PHASE_INDEX.production && idx <= PHASE_INDEX.devis_transit && bdc.date_demande_devis && !(docsByType.devis_transitaire || []).length) {
-    const d = daysSince(bdc.date_demande_devis);
+  if (idx >= PHASE_INDEX.production && idx <= PHASE_INDEX.devis_transit && tb.date_demande_devis && !(docsByTypeShip.devis_transitaire || []).length) {
+    const d = daysSince(tb.date_demande_devis);
     if (d >= sla('suivi_sla_devis_transitaire_j')) b.push({ level: 'crit', code: 'devis_transitaire', message: `Devis transitaire sans réponse depuis ${d} j`, jours: d });
   }
   const cm = tache('devis_transit', 'carton_marks'), photo = tache('devis_transit', 'photo_carton_marks');
@@ -282,8 +319,8 @@ function computeBloquants(bdc, phases, docsByType, lastActivityTs) {
     if (dj < 0) b.push({ level: 'crit', code: 'complement', message: `Complément fournisseur en retard de ${-dj} j`, jours: -dj });
     else if (dj <= sla('suivi_alerte_complement_j')) b.push({ level: 'warn', code: 'complement', message: `Complément fournisseur à payer dans ${dj} j`, jours: dj });
   }
-  if (cur === 'transit' && bdc.date_eta && !bdc.date_reception_reelle && bdc.date_eta < now() - DAY) {
-    const d = daysSince(bdc.date_eta);
+  if (cur === 'transit' && tb.date_eta && !bdc.date_reception_reelle && tb.date_eta < now() - DAY) {
+    const d = daysSince(tb.date_eta);
     b.push({ level: 'crit', code: 'eta', message: `ETA dépassée de ${d} j sans réception`, jours: d });
   }
   if (cur !== 'archive' && cur !== 'validation' && lastActivityTs) {
@@ -296,19 +333,22 @@ function computeBloquants(bdc, phases, docsByType, lastActivityTs) {
 function getSuivi(id, { journalLimit = 50 } = {}) {
   const bdc = syncPhase(loadBdc(id));
   const fournisseur = stockDb.getFournisseurById(bdc.fournisseur_id);
-  const rows = Object.fromEntries(st.taches.all(id).map(r => [r.code, r]));
-  const documents = st.docs.all(id);
-  const docsByType = {};
-  documents.forEach(d => { (docsByType[d.type] = docsByType[d.type] || []).push(d); });
-  const contacts = st.contacts.all(id);
+  const own = ownCtx(bdc);
+  const leader = leaderOf(bdc);
+  const ship = leader ? ownCtx(leader) : own; // contexte de niveau expédition
+  const tb = ship.bdc;
   const curIdx = PHASE_INDEX[bdc.phase];
   const phases = PHASES.map((p, i) => ({
     code: p.code, label: p.label,
     etat: i < curIdx ? 'done' : (i === curIdx ? 'current' : 'todo'),
-    taches: p.taches.map(t => ({
-      code: t.code, label: t.label, type: t.type, doc: t.doc || null, doc_optionnel: t.doc_optionnel || null, champs: t.champs || null, aide: t.aide || null, date_champ: t.date || null,
-      ...tacheEffective(bdc, t, rows, docsByType, contacts),
-    })),
+    taches: p.taches.filter(t => applies(t, bdc)).map(t => {
+      const shared = !!(leader && SHIPMENT_TASKS.has(t.code));
+      return {
+        code: t.code, label: labelOf(t, bdc), type: t.type, doc: t.doc || null, doc_optionnel: t.doc_optionnel || null, champs: t.champs || null, aide: t.aide || null, date_champ: t.date || null,
+        shipment: !!t.shipment, shared, shared_with: shared ? { id: leader.id, reference: refOf(leader) } : null,
+        ...tacheEffective(t, shared ? ship : own),
+      };
+    }),
   }));
   const phaseCur = phases[curIdx];
   const prochaine = phaseCur.taches.find(t => t.statut === 'todo') || null;
@@ -318,28 +358,49 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
   else if (bdc.phase === 'archive') prochaine_action = null;
   else prochaine_action = prochaine ? { phase: bdc.phase, ...prochaine } : null;
   const la = st.lastActivity.get(id);
-  const bloquants = computeBloquants(bdc, phases, docsByType, la && la.ts ? la.ts : bdc.phase_since);
+  const bloquants = computeBloquants(bdc, tb, phases, ship.docsByType, la && la.ts ? la.ts : bdc.phase_since);
   const total = phases.reduce((s, p) => s + p.taches.length, 0);
   const done = phases.reduce((s, p) => s + p.taches.filter(t => t.statut !== 'todo').length, 0);
   const prix = verifierPrix(bdc);
+  // Documents : les siens + ceux de niveau expédition de la porteuse (lecture).
+  const documents = [
+    ...own.documents.map(d => ({ ...d, type_label: (DOC_TYPES[d.type] || {}).labelFor ? DOC_TYPES[d.type].labelFor(bdc) : ((DOC_TYPES[d.type] || {}).label || d.type) })),
+    ...(leader ? ship.documents.filter(d => SHIPMENT_DOC_TYPES.has(d.type)).map(d => ({ ...d, type_label: DOC_TYPES[d.type].label, shared: true, shared_with: { id: leader.id, reference: refOf(leader) } })) : []),
+  ];
+  const docsByType = {};
+  documents.forEach(d => { (docsByType[d.type] = docsByType[d.type] || []).push(d); });
+  const contacts = [
+    ...own.contacts.filter(c => !leader || c.role !== 'transitaire'),
+    ...(leader ? ship.contacts.filter(c => c.role === 'transitaire').map(c => ({ ...c, shared: true })) : []),
+  ];
+  const followers = followersOf(id);
+  const view = { ...bdc };
+  if (leader) for (const f of SHIPMENT_FIELDS) view[f] = tb[f]; // champs d'expédition lus sur la porteuse
   return {
-    bdc: { ...bdc, fournisseur_nom: fournisseur ? fournisseur.nom : null, fournisseur_code: fournisseurCode(fournisseur) },
+    bdc: { ...view, fournisseur_nom: fournisseur ? fournisseur.nom : null, fournisseur_code: fournisseurCode(fournisseur), type_commande: bdc.type_commande, type_label: TYPES[bdc.type_commande] || TYPES.stock },
     fournisseur,
     phase: bdc.phase, phase_label: phaseCur.label, jours_dans_phase: daysSince(bdc.phase_since),
     phases, prochaine_action, bloquants,
     progression: { done, total, pct: total ? Math.round(done / total * 100) : 0 },
-    documents: documents.map(d => ({ ...d, type_label: (DOC_TYPES[d.type] || {}).label || d.type })),
-    doc_types: Object.entries(DOC_TYPES).map(([type, v]) => ({ type, label: v.label, nb: (docsByType[type] || []).length })),
+    documents,
+    doc_types: Object.entries(DOC_TYPES).map(([type, v]) => ({ type, label: v.labelFor ? v.labelFor(bdc) : v.label, nb: (docsByType[type] || []).length, shipment: !!v.shipment, shared: !!(leader && v.shipment) })),
     contacts,
     journal: st.journal.all(id, journalLimit).map(j => ({ ...j, meta: j.meta ? JSON.parse(j.meta) : null })),
     prix,
-    dates: { validation: toDay(bdc.date_validation), demande_devis: toDay(bdc.date_demande_devis), etd: toDay(bdc.etd), eta: toDay(bdc.date_eta), reception: toDay(bdc.date_reception_reelle), complement_echeance: toDay(bdc.complement_echeance), archive: toDay(bdc.archived_at) },
+    dates: { validation: toDay(bdc.date_validation), demande_devis: toDay(tb.date_demande_devis), etd: toDay(tb.etd), eta: toDay(tb.date_eta), reception: toDay(bdc.date_reception_reelle), complement_echeance: toDay(bdc.complement_echeance), archive: toDay(bdc.archived_at), distributeur_livraison: toDay(bdc.distributeur_date_livraison) },
     drive: {
       connected: drive.isConnected(), folder_url: bdc.drive_url || null, folder_id: bdc.drive_folder_id || null,
-      pending: documents.filter(d => !d.drive_file_id && !d.drive_error).length, errors: documents.filter(d => !d.drive_file_id && d.drive_error).length,
-      synced: documents.filter(d => d.drive_file_id).length, folder_name: bdc.reference ? drive.folderNameFor(bdc) : null,
+      pending: own.documents.filter(d => !d.drive_file_id && !d.drive_error).length, errors: own.documents.filter(d => !d.drive_file_id && d.drive_error).length,
+      synced: own.documents.filter(d => d.drive_file_id).length, folder_name: bdc.reference ? drive.folderNameFor(bdc) : null,
       reason: !drive.isConfigured() ? 'Google Drive non configuré' : !drive.isConnected() ? 'Google Drive non connecté (Stock › Paramètres)' : !bdc.reference ? 'commande non validée : le dossier Drive est créé à la validation' : null,
     },
+    transport: {
+      role: leader ? 'suiveuse' : (followers.length ? 'porteuse' : null),
+      leader: leader ? { id: leader.id, reference: refOf(leader), fournisseur_nom: (stockDb.getFournisseurById(leader.fournisseur_id) || {}).nom || null } : null,
+      suiveuses: followers.map(f => ({ id: f.id, reference: refOf(f), fournisseur_nom: (stockDb.getFournisseurById(f.fournisseur_id) || {}).nom || null })),
+      shipment_fields: [...SHIPMENT_FIELDS], shipment_doc_types: [...SHIPMENT_DOC_TYPES], shipment_tasks: [...SHIPMENT_TASKS],
+    },
+    types: TYPES,
   };
 }
 
@@ -352,11 +413,13 @@ function listSuivi({ includeArchived = false } = {}) {
     const sev = s.bloquants.some(b => b.level === 'crit') ? 2 : (s.bloquants.length ? 1 : 0);
     rows.push({
       id: bdc.id, numero: bdc.numero, reference: bdc.reference, nom: bdc.nom, fournisseur_nom: s.bdc.fournisseur_nom,
+      type_commande: bdc.type_commande, type_label: s.bdc.type_label,
       statut: bdc.statut, phase: bdc.phase, phase_label: s.phase_label, phase_index: PHASE_INDEX[bdc.phase], jours_dans_phase: s.jours_dans_phase,
       prochaine_action: s.prochaine_action ? s.prochaine_action.label : null, prochaine_action_code: s.prochaine_action ? s.prochaine_action.code : null,
       bloquants: s.bloquants, severite: sev, progression: s.progression,
       montant_total: bdc.montant_total, devise: bdc.devise, eta: s.dates.eta, complement_echeance: s.dates.complement_echeance,
       nb_documents: s.documents.length, prix_alertes: s.prix.nb_alertes, has_notes: !!(bdc.notes && bdc.notes.trim()),
+      transport_role: s.transport.role, transport_leader: s.transport.leader ? s.transport.leader.reference : null, transport_suiveuses: s.transport.suiveuses.length,
     });
   }
   rows.sort((a, b) => b.severite - a.severite || (b.jours_dans_phase || 0) - (a.jours_dans_phase || 0));
@@ -365,7 +428,7 @@ function listSuivi({ includeArchived = false } = {}) {
 
 // Bloc cockpit : commandes en cours + alertes au format des alertes cockpit.
 function cockpitBlock() {
-  const rows = listSuivi().filter(r => r.phase !== 'validation' || r.statut !== 'brouillon' ? true : false);
+  const rows = listSuivi();
   const alerts = [];
   for (const r of rows) {
     for (const b of r.bloquants) alerts.push({ level: b.level, title: `${r.reference || r.numero} (${r.fournisseur_nom || '?'}) : ${b.message}`, detail: `Phase ${r.phase_label} · ${r.prochaine_action || 'rien à faire'}`, action: 'Commande', href: `/stock.html#bdc/${r.id}` });
@@ -390,22 +453,30 @@ function avancerSiComplete(id) {
     if (!next || next.code === 'archive' || cur.code === 'validation') return;
     const phase = s.phases.find(p => p.code === cur.code);
     if (phase.taches.some(t => t.statut === 'todo')) return;
-    const patch = { phase: next.code, phase_since: now() };
-    updateBdc(id, patch);
+    updateBdc(id, { phase: next.code, phase_since: now() });
     if (s.bdc.statut !== next.statut) stockDb.updateBdcMeta(id, { statut: next.statut });
     journal(id, 'phase', `Phase « ${next.label} » atteinte`, { from: cur.code, to: next.code });
   }
 }
+// Après une écriture de niveau expédition sur une porteuse, ses suiveuses peuvent avancer.
+function avancerGroupe(leaderId) {
+  avancerSiComplete(leaderId);
+  for (const f of followersOf(leaderId)) avancerSiComplete(f.id);
+}
 
 function setTache(id, code, statut, note) {
   if (!['todo', 'done', 'na'].includes(statut)) throw new Error(`statut tâche invalide: ${statut}`);
-  const def = PHASES.flatMap(p => p.taches).find(t => t.code === code);
+  const def = ALL_TASKS.find(t => t.code === code);
   if (!def) throw new Error(`tâche inconnue: ${code}`);
   const bdc = loadBdc(id);
-  st.setTache.run(id, code, statut, statut === 'done' ? now() : null, note || null);
-  if (def.date && statut === 'done' && !bdc[def.date]) updateBdc(id, { [def.date]: now() });
-  journal(id, 'tache', `${def.label} → ${statut === 'done' ? 'fait' : statut === 'na' ? 'non applicable' : 'à faire'}${note ? ' — ' + note : ''}`, { code, statut });
-  avancerSiComplete(id);
+  const leader = SHIPMENT_TASKS.has(code) ? leaderOf(bdc) : null;
+  const target = leader || bdc; // tâche d'expédition d'une suiveuse → écrite sur la porteuse
+  st.setTache.run(target.id, code, statut, statut === 'done' ? now() : null, note || null);
+  if (def.date && statut === 'done' && !target[def.date]) updateBdc(target.id, { [def.date]: now() });
+  const msg = `${labelOf(def, target)} → ${statut === 'done' ? 'fait' : statut === 'na' ? 'non applicable' : 'à faire'}${note ? ' — ' + note : ''}`;
+  journal(target.id, 'tache', msg, { code, statut });
+  if (leader) journal(id, 'tache', `${msg} (expédition portée par ${refOf(leader)})`, { code, statut, via: leader.id });
+  avancerGroupe(target.id);
   return getSuivi(id);
 }
 
@@ -414,26 +485,31 @@ function addDocument(id, { type, nom, mime, buffer }) {
   if (!buffer || !buffer.length) throw new Error('fichier vide');
   if (buffer.length > MAX_DOC_BYTES) throw new Error('fichier > 20 Mo');
   if (mime && !ALLOWED_MIME.test(mime)) throw new Error(`type de fichier refusé: ${mime}`);
-  loadBdc(id);
+  const bdc = loadBdc(id);
+  const leader = SHIPMENT_DOC_TYPES.has(type) ? leaderOf(bdc) : null;
+  const target = leader || bdc; // document d'expédition d'une suiveuse → stocké sur la porteuse
   const safe = String(nom || 'document').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 120);
-  const dir = path.join(docsDir, String(id));
+  const dir = path.join(docsDir, String(target.id));
   fs.mkdirSync(dir, { recursive: true });
   const file = `${now()}-${crypto.randomBytes(4).toString('hex')}-${safe}`;
   fs.writeFileSync(path.join(dir, file), buffer);
-  const r = st.insDoc.run(id, type, nom || safe, mime || null, buffer.length, path.join(String(id), file), now());
-  journal(id, 'document', `Document déposé : ${DOC_TYPES[type].label} (${nom || safe})`, { doc_id: r.lastInsertRowid, type });
-  avancerSiComplete(id);
-  drive.syncBdcSoon(id); // pousse le fichier dans le dossier Drive (si connecté et commande validée)
+  const r = st.insDoc.run(target.id, type, nom || safe, mime || null, buffer.length, path.join(String(target.id), file), now());
+  const label = DOC_TYPES[type].labelFor ? DOC_TYPES[type].labelFor(target) : DOC_TYPES[type].label;
+  journal(target.id, 'document', `Document déposé : ${label} (${nom || safe})`, { doc_id: r.lastInsertRowid, type });
+  if (leader) journal(id, 'document', `Document déposé : ${label} (${nom || safe}) — sur la commande porteuse ${refOf(leader)}`, { doc_id: r.lastInsertRowid, type, via: leader.id });
+  avancerGroupe(target.id);
+  drive.syncBdcSoon(target.id); // pousse le fichier dans le dossier Drive (si connecté et commande validée)
   return getSuivi(id);
 }
 function getDocumentFile(id, docId) {
-  const d = st.doc.get(docId, id);
+  const bdc = st.bdc.get(id);
+  const d = st.doc.get(docId, id) || (bdc && bdc.transport_bdc_id ? st.doc.get(docId, bdc.transport_bdc_id) : null);
   if (!d) return null;
   return { ...d, abspath: path.join(docsDir, d.chemin) };
 }
 function deleteDocument(id, docId) {
   const d = st.doc.get(docId, id);
-  if (!d) throw new Error('document introuvable');
+  if (!d) throw new Error('document introuvable (les documents d\'expédition se suppriment depuis la commande porteuse)');
   st.delDoc.run(docId, id);
   try { fs.unlinkSync(path.join(docsDir, d.chemin)); } catch { /* déjà absent */ }
   if (d.drive_file_id) drive.trashFileSoon(d.drive_file_id);
@@ -443,42 +519,56 @@ function deleteDocument(id, docId) {
 
 function setInfos(id, patch) {
   const bdc = loadBdc(id);
-  const upd = {};
-  const changes = [];
+  const leader = leaderOf(bdc);
+  const own = {}, shipPatch = {};
   for (const k of INFO_FIELDS) {
     if (!(k in patch)) continue;
     let v = patch[k];
     if (DATE_FIELDS.has(k)) v = toMs(v);
     else if (k === 'mode_transport' && v != null && v !== '' && !['avion', 'mer'].includes(v)) throw new Error('mode_transport : avion ou mer');
+    else if (k === 'type_commande') { if (!TYPES[v]) throw new Error('type_commande : stock ou distributeur'); }
     else if (['acompte_montant', 'complement_montant'].includes(k)) v = v === '' || v == null ? null : Number(v);
     else if (k === 'commande_distributeur_id') v = v === '' || v == null ? null : Number(v);
     else v = v === '' ? null : v;
-    if (bdc[k] !== v) { upd[k] = v; if (k !== 'notes') changes.push(`${k}=${DATE_FIELDS.has(k) ? toDay(v) : v}`); }
+    (leader && SHIPMENT_FIELDS.has(k) ? shipPatch : own)[k] = v;
   }
-  if (Object.keys(upd).length) {
-    updateBdc(id, upd);
-    if ('date_eta' in upd) stockDb.updateBdcMeta(id, { date_eta: upd.date_eta }); // garde la cohérence avec l'ETA utilisée par le moteur
-    // Les notes (texte libre, sauvegarde automatique) ne sont pas journalisées.
-    if (changes.length) { const { notes, ...meta } = upd; journal(id, 'infos', `Infos mises à jour : ${changes.join(', ')}`, meta); }
-    avancerSiComplete(id);
-  }
+  const apply = (target, upd, viaFollower) => {
+    const changes = [];
+    const real = {};
+    for (const [k, v] of Object.entries(upd)) if (target[k] !== v) { real[k] = v; if (k !== 'notes') changes.push(`${k}=${DATE_FIELDS.has(k) ? toDay(v) : v}`); }
+    if (!Object.keys(real).length) return;
+    updateBdc(target.id, real);
+    if ('date_eta' in real) {
+      stockDb.updateBdcMeta(target.id, { date_eta: real.date_eta }); // cohérence avec l'ETA du moteur
+      for (const f of followersOf(target.id)) { stockDb.updateBdcMeta(f.id, { date_eta: real.date_eta }); updateBdc(f.id, { date_eta: real.date_eta }); journal(f.id, 'infos', `ETA ${toDay(real.date_eta)} reprise de la commande porteuse ${refOf(target)}`); }
+    }
+    if ('type_commande' in real) journal(target.id, 'infos', `Type de commande → ${TYPES[real.type_commande]}`);
+    if (changes.length) { const { notes, ...meta } = real; journal(target.id, 'infos', `Infos mises à jour : ${changes.join(', ')}${viaFollower ? ` (expédition, via ${refOf(viaFollower)})` : ''}`, meta); }
+  };
+  apply(bdc, own, null);
+  if (leader && Object.keys(shipPatch).length) { apply(leader, shipPatch, bdc); journal(id, 'infos', `Infos d'expédition mises à jour sur la commande porteuse ${refOf(leader)}`); }
+  avancerGroupe(leader ? leader.id : id);
+  if (!leader) avancerSiComplete(id);
   return getSuivi(id);
 }
 
 function setContacts(id, contacts) {
-  loadBdc(id);
+  const bdc = loadBdc(id);
   if (!Array.isArray(contacts)) throw new Error('contacts : tableau attendu');
+  const leader = leaderOf(bdc);
   const tx = db.transaction(() => {
-    st.delContacts.run(id);
+    if (leader) { st.delContactsNotRole.run(id, 'transitaire'); st.delContactsRole.run(leader.id, 'transitaire'); } else st.delContacts.run(id);
     for (const c of contacts) {
       if (!c || !['transitaire', 'fournisseur', 'entrepot'].includes(c.role)) throw new Error('role contact : transitaire | fournisseur | entrepot');
       if (!c.nom && !c.email) continue;
-      st.insContact.run(id, c.role, c.nom || null, c.email || null, c.tel || null);
+      const target = leader && c.role === 'transitaire' ? leader.id : id;
+      st.insContact.run(target, c.role, c.nom || null, c.email || null, c.tel || null);
     }
   });
   tx();
-  journal(id, 'contacts', `Contacts mis à jour (${contacts.length})`);
-  avancerSiComplete(id);
+  journal(id, 'contacts', `Contacts mis à jour (${contacts.length})${leader ? ` — contacts transitaire portés par ${refOf(leader)}` : ''}`);
+  avancerGroupe(leader ? leader.id : id);
+  if (!leader) avancerSiComplete(id);
   return getSuivi(id);
 }
 
@@ -509,9 +599,41 @@ function archiver(id, { force = false } = {}) {
   return getSuivi(id);
 }
 
+// ---------- Expédition groupée ----------
+function grouperTransport(id, avecId) {
+  const bdc = loadBdc(id);
+  const target = loadBdc(Number(avecId));
+  if (target.id === bdc.id) throw new Error('une commande ne peut pas se regrouper avec elle-même');
+  if (followersOf(id).length) throw new Error('cette commande est déjà porteuse d\'un groupe : dégroupe ses suiveuses d\'abord');
+  const leaderId = target.transport_bdc_id || target.id; // on rejoint toujours la porteuse du groupe
+  if (leaderId === bdc.id) throw new Error('déjà porteuse de cette commande');
+  const leader = loadBdc(leaderId);
+  if (leader.phase === 'archive' || leader.statut === 'annule') throw new Error('la commande porteuse est archivée ou annulée');
+  if (isDistrib(leader) !== isDistrib(bdc)) throw new Error('impossible de regrouper une commande stock (réception VS) avec une commande drop-ship distributeur : destinations différentes');
+  updateBdc(id, { transport_bdc_id: leaderId });
+  if (leader.date_eta) { stockDb.updateBdcMeta(id, { date_eta: leader.date_eta }); updateBdc(id, { date_eta: leader.date_eta }); }
+  journal(id, 'transport', `Transport regroupé avec ${refOf(leader)} (porteuse)`, { leader: leaderId });
+  journal(leaderId, 'transport', `${refOf(bdc)} rejoint cette expédition`, { follower: id });
+  avancerSiComplete(id);
+  return getSuivi(id);
+}
+function degrouperTransport(id) {
+  const bdc = loadBdc(id);
+  if (!bdc.transport_bdc_id) throw new Error('cette commande n\'est pas regroupée');
+  const leader = loadBdc(bdc.transport_bdc_id);
+  // La suiveuse repart avec une copie des champs d'expédition qu'elle voyait via la porteuse (sans écraser ses propres valeurs).
+  const copie = { transport_bdc_id: null };
+  for (const f of SHIPMENT_FIELDS) if (bdc[f] == null && leader[f] != null) copie[f] = leader[f];
+  updateBdc(id, copie);
+  journal(id, 'transport', `Transport dégroupé de ${refOf(leader)}`, { leader: leader.id, champs_copies: Object.keys(copie).filter(k => k !== 'transport_bdc_id') });
+  journal(leader.id, 'transport', `${refOf(bdc)} quitte cette expédition`, { follower: id });
+  return getSuivi(id);
+}
+
 module.exports = {
-  init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS,
+  init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS, TYPES,
   getSuivi, listSuivi, cockpitBlock, verifierPrix,
   setTache, addDocument, getDocumentFile, deleteDocument, setInfos, setContacts, valider, archiver,
+  grouperTransport, degrouperTransport,
   fournisseurCode, genererReference,
 };

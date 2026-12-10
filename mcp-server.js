@@ -375,13 +375,14 @@ function register(app, { port, apiKey, db }) {
       async ({ id, force }) => { const r = await post(`/api/stock/bdc/${id}/valider`, { force: !!force }); return okw({ reference: r.bdc.reference, phase: r.phase, prochaine_action: r.prochaine_action }, `BDC #${id} validé → ${r.bdc.reference}`); },
       { write: true });
 
-    tool('stock_bdc_tache_set', 'Coche (done), décoche (todo) ou marque non applicable (na) une tâche du suivi. Codes : prix_verifies, proforma, avis_acompte, cmd_distributeur, packing_list, modele_pl_invoice, envoye_transitaire, devis_transitaire, numero_reception_vs, avis_complement, contacts_transitaire, carton_marks, photo_carton_marks, infos_transport, arrivee, reception_vs, reception_elvetis, quantites_recues, facture_transitaire, solde_fournisseur, facture_stock, ima. Les tâches « doc » se cochent seules au dépôt du document.',
+    tool('stock_bdc_tache_set', 'Coche (done), décoche (todo) ou marque non applicable (na) une tâche du suivi. Codes : prix_verifies, proforma, avis_acompte, infos_distributeur (distributeur), packing_list, modele_pl_invoice, envoye_transitaire, devis_transitaire, numero_reception_vs (stock), avis_complement, contacts_transitaire, carton_marks, photo_carton_marks, infos_transport, arrivee, reception_vs (stock), reception_elvetis (distributeur), quantites_recues, facture_transitaire, solde_fournisseur, facture_stock, ima. Les tâches « doc » se cochent seules au dépôt du document. Les tâches d\'expédition (modele_pl_invoice, envoye_transitaire, devis_transitaire, numero_reception_vs, contacts_transitaire, infos_transport, facture_transitaire, ima) sont partagées par les commandes d\'une même expédition groupée.',
       { id: z.number().int(), code: z.string(), statut: z.enum(['todo', 'done', 'na']).optional(), note: z.string().optional() },
       async ({ id, code, statut = 'done', note }) => { const r = await post(`/api/stock/bdc/${id}/taches/${encodeURIComponent(code)}`, { statut, note }); return okw({ phase: r.phase, prochaine_action: r.prochaine_action, bloquants: r.bloquants }, `BDC #${id} ${code} → ${statut}`); },
       { write: true });
 
-    tool('stock_bdc_infos_set', 'Renseigne les infos de suivi : mode_transport (avion|mer), transport_infos, etd, date_eta (date théorique de réception), numero_reception_vs, commande_distributeur_id, acompte_montant/acompte_date, complement_montant/complement_date, complement_echeance, date_demande_devis, drive_url. Dates YYYY-MM-DD.',
-      { id: z.number().int(), mode_transport: z.enum(['avion', 'mer']).nullable().optional(), transport_infos: z.string().nullable().optional(), etd: z.string().nullable().optional(), date_eta: z.string().nullable().optional(),
+    tool('stock_bdc_infos_set', 'Renseigne les infos de suivi : type_commande (stock = réception VS | distributeur = drop-ship ELVETIS, jamais via VS), distributeur_nom/distributeur_numero/distributeur_date_livraison, mode_transport (avion|mer), transport_infos, etd, date_eta (date théorique de réception), numero_reception_vs, acompte_montant/acompte_date, complement_montant/complement_date, complement_echeance, date_demande_devis, drive_url, notes. Dates YYYY-MM-DD. Les champs transport (etd, date_eta, numero_reception_vs, transport_infos) sont partagés au niveau de l\'expédition groupée si la commande en fait partie.',
+      { id: z.number().int(), type_commande: z.enum(['stock', 'distributeur']).optional(), distributeur_nom: z.string().nullable().optional(), distributeur_numero: z.string().nullable().optional(), distributeur_date_livraison: z.string().nullable().optional(),
+        mode_transport: z.enum(['avion', 'mer']).nullable().optional(), transport_infos: z.string().nullable().optional(), etd: z.string().nullable().optional(), date_eta: z.string().nullable().optional(),
         numero_reception_vs: z.string().nullable().optional(), commande_distributeur_id: z.number().int().nullable().optional(), acompte_montant: z.number().nullable().optional(), acompte_date: z.string().nullable().optional(),
         complement_montant: z.number().nullable().optional(), complement_date: z.string().nullable().optional(), complement_echeance: z.string().nullable().optional(), date_demande_devis: z.string().nullable().optional(), drive_url: z.string().nullable().optional(),
         notes: z.string().nullable().optional().describe('Notes libres sur la commande (remplace le texte existant)') },
@@ -396,6 +397,16 @@ function register(app, { port, apiKey, db }) {
     tool('stock_bdc_archiver', 'Archive une commande dont toutes les tâches de réception sont faites ou N/A (force:true sinon). Irréversible → confirm:true.',
       { id: z.number().int(), force: z.boolean().optional(), confirm: z.boolean().optional() },
       async (args) => needConfirm(args) || okw(await post(`/api/stock/bdc/${args.id}/archiver`, { force: !!args.force }), `BDC #${args.id} archivé`),
+      { write: true });
+
+    tool('stock_bdc_transport_grouper', 'Regroupe deux commandes dans une même expédition (transport groupé, fournisseurs différents autorisés) : la commande `id` rejoint l\'expédition de `avec_bdc_id` (ou en forme une nouvelle). Les tâches, documents, contacts et champs transport deviennent partagés, un seul numéro de réception VS par expédition. Interdit entre un BDC stock et un BDC drop-ship.',
+      { id: z.number().int(), avec_bdc_id: z.number().int() },
+      async ({ id, avec_bdc_id }) => { const r = await post(`/api/stock/bdc/${id}/transport/grouper`, { avec_bdc_id }); return okw({ transport: r.transport, phase: r.phase, prochaine_action: r.prochaine_action }, `BDC #${id} groupé avec #${avec_bdc_id}`); },
+      { write: true });
+
+    tool('stock_bdc_transport_degrouper', 'Retire une commande de son expédition groupée : elle retrouve ses propres tâches/documents/champs transport (copie des valeurs partagées au moment du dégroupage).',
+      { id: z.number().int() },
+      async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/transport/degrouper`, {}); return okw({ transport: r.transport, phase: r.phase, prochaine_action: r.prochaine_action }, `BDC #${id} dégroupé`); },
       { write: true });
 
     tool('drive_status', 'État de la connexion Google Drive (synchro des dossiers de commande) : configuré, connecté, compte, dossier racine, dernière erreur.', {},

@@ -161,6 +161,24 @@
 .sv-kind.document { background: var(--info-bg); color: var(--info); }
 .sv-kind.archive { background: var(--charbon); color: #fff; }
 
+/* ---- Type de commande / expédition groupée ---- */
+.sv-pills { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.sv-type { display: inline-block; }
+.sv-type select { font: 800 10px/1 var(--display); text-transform: uppercase; letter-spacing: .12em; padding: 6px 26px 6px 8px; border: 1px solid var(--charbon); background: #fff; color: var(--charbon); cursor: pointer; min-height: 0; appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--charbon) 50%), linear-gradient(135deg, var(--charbon) 50%, transparent 50%); background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+.sv-type.distributeur select { background-color: var(--info-bg); color: var(--info); border-color: var(--info); background-image: linear-gradient(45deg, transparent 50%, var(--info) 50%), linear-gradient(135deg, var(--info) 50%, transparent 50%); }
+.sv-type-mini { font: 800 9.5px var(--display); text-transform: uppercase; letter-spacing: .1em; color: var(--info); }
+.sv-group { font: 700 11px var(--body); color: var(--charbon); background: var(--jaune-soft); border: 1px solid var(--jaune); padding: 5px 8px; text-decoration: none; }
+.sv-group a { color: var(--charbon); font-weight: 800; }
+.sv-shared { font: 800 10px var(--display); color: var(--charbon); background: var(--jaune-soft); border: 1px solid var(--jaune); padding: 2px 5px; text-decoration: none; white-space: nowrap; margin-right: 6px; }
+.sv-shared-note { font-size: 12px; color: var(--text-secondary); background: var(--jaune-soft); padding: 8px 10px; margin-top: 10px; }
+.sv-shared-note a { color: var(--charbon); font-weight: 700; }
+.sv-group-pane { margin-top: 12px; }
+.sv-fieldset { border: 1px solid var(--border); padding: 10px 12px 12px; margin: 0; }
+.sv-fieldset legend { font: 800 10.5px var(--display); text-transform: uppercase; letter-spacing: .12em; padding: 0 4px; }
+.sv-fieldset p { margin: 0 0 8px; }
+.sv-group-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sv-group-form select { font: 400 13px var(--body); padding: 8px 10px; border: 1px solid var(--border-strong); background: #fff; min-width: 320px; }
+
 /* ---- Drive ---- */
 .sv-cloud { font-size: 12px; line-height: 1; text-decoration: none; padding: 0 2px; }
 .sv-cloud.ok { color: var(--green); }

@@ -6592,6 +6592,16 @@ app.put('/api/stock/bdc/:id/infos', (req, res) => {
   if (!requireAdmin(req, res)) return;
   try { res.json(stockSuivi.setInfos(Number(req.params.id), req.body || {})); } catch (err) { suiviErr(res, err); }
 });
+app.post('/api/stock/bdc/:id/transport/grouper', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const avec = req.body && req.body.avec_bdc_id;
+  if (!avec) return res.status(400).json({ error: 'avec_bdc_id requis' });
+  try { res.json(stockSuivi.grouperTransport(Number(req.params.id), Number(avec))); } catch (err) { suiviErr(res, err); }
+});
+app.post('/api/stock/bdc/:id/transport/degrouper', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.degrouperTransport(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
+});
 app.put('/api/stock/bdc/:id/contacts', (req, res) => {
   if (!requireAdmin(req, res)) return;
   try { res.json(stockSuivi.setContacts(Number(req.params.id), (req.body && req.body.contacts) || [])); } catch (err) { suiviErr(res, err); }
