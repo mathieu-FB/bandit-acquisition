@@ -397,6 +397,13 @@ function register(app, { port, apiKey, db }) {
     if (!accept.includes('application/json') || !accept.includes('text/event-stream')) req.headers.accept = 'application/json, text/event-stream';
     const server = buildServer(req.authVia || (req.viaApiKey ? 'apikey' : 'unknown'));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    // Le SDK signale par onerror la raison exacte de chaque 4xx qu'il produit.
+    transport.onerror = (e) => console.error('[MCP] transport:', e && e.message);
+    // Capture du corps des réponses d'erreur (claude.ai ne nous le montre pas).
+    const chunks = [];
+    const origWrite = res.write.bind(res), origEnd = res.end.bind(res);
+    res.write = (c, ...a) => { if (res.statusCode >= 400 && c) chunks.push(Buffer.from(c)); return origWrite(c, ...a); };
+    res.end = (c, ...a) => { if (res.statusCode >= 400 && c && typeof c !== 'function') chunks.push(Buffer.from(c)); if (res.statusCode >= 400) console.error(`[MCP] réponse ${res.statusCode}:`, Buffer.concat(chunks).toString('utf8').slice(0, 300)); return origEnd(c, ...a); };
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
     try {
       await server.connect(transport);
