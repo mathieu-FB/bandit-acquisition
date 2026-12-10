@@ -159,7 +159,7 @@ async function syncBdc(id) {
     const ctx = deps.getBdcContext(id);
     if (!ctx || !ctx.bdc) throw new Error(`BDC introuvable: ${id}`);
     const { bdc, fournisseur } = ctx;
-    if (!bdc.reference) return { skipped: 'not_validated' };
+    if (!bdc.reference) { console.log(`[Drive] BDC #${id} ignoré : pas de référence (commande non validée)`); return { skipped: 'not_validated' }; }
     let folderId = bdc.drive_folder_id;
     try {
       if (!folderId) {
