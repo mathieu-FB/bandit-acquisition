@@ -13,7 +13,8 @@
   const timeFr = (ms) => new Date(ms).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   const SUBTABS = ['suivi', 'suivi-detail', 'nouveau', 'en-cours', 'historique', 'distributeurs', 'assignations'];
   const AIDE = { comparatif_prix: ['Voir les prix', 'lignes'], commande_distributeur: ['Commandes distributeur', null], receptionner: ['Saisir la réception', null], valider: ['Valider la commande', null], archiver: ['Archiver', null] };
-  const CHAMP_LABELS = { acompte_montant: 'montant', acompte_date: 'date', complement_montant: 'montant', complement_date: 'date', numero_reception_vs: 'n° de réception', mode_transport: 'mode', date_eta: 'ETA' };
+  const CHAMP_LABELS = { acompte_montant: 'montant', acompte_date: 'date', complement_montant: 'montant', complement_date: 'date', numero_reception_vs: 'n° de réception', mode_transport: 'mode', date_eta: 'ETA', distributeur_numero: 'n° de commande ELVETIS' };
+  AIDE.distributeur = ['Renseigner la commande ELVETIS', 'transport'];
 
   async function api(method, url, body, isForm) {
     const r = await fetch(url, { method, credentials: 'same-origin', headers: isForm || !body ? undefined : { 'Content-Type': 'application/json' }, body: isForm ? body : (body ? JSON.stringify(body) : undefined) });
@@ -76,7 +77,7 @@
       <th>Commande</th><th>Phase</th><th>Prochaine action</th><th>Point bloquant</th><th>ETA</th><th class="num">Montant</th><th></th></tr></thead><tbody>
       ${items.map(i => `<tr class="sv-row sev${i.severite}" data-id="${i.id}">
         <td><div class="sv-ref">${esc(i.reference || i.numero)}${i.has_notes ? ' <span class="sv-note-ico" title="Notes">✎</span>' : ''}</div><div class="sv-sub">${esc(i.fournisseur_nom || '—')}${i.nom ? ' · ' + esc(i.nom) : ''}${i.reference ? ' · ' + esc(i.numero) : ''}</div></td>
-        <td><span class="sv-phase p${i.phase_index}">${esc(i.phase_label)}</span><div class="sv-sub">${i.jours_dans_phase != null ? i.jours_dans_phase + ' j · ' : ''}${i.progression.done}/${i.progression.total}</div></td>
+        <td><span class="sv-phase p${i.phase_index}">${esc(i.phase_label)}</span><div class="sv-sub">${i.jours_dans_phase != null ? i.jours_dans_phase + ' j · ' : ''}${i.progression.done}/${i.progression.total}${i.type_commande === 'distributeur' ? ' · <span class="sv-type-mini">drop-ship</span>' : ''}${i.transport_role === 'suiveuse' ? ` · ⇄ ${esc(i.transport_leader)}` : i.transport_role === 'porteuse' ? ` · ⇄ porteuse (${i.transport_suiveuses})` : ''}</div></td>
         <td class="sv-next">${i.prochaine_action ? esc(i.prochaine_action) : '<span class="sv-sub">—</span>'}</td>
         <td>${i.bloquants.length ? `<span class="sv-chip ${i.bloquants[0].level}">${esc(i.bloquants[0].message)}</span>${i.bloquants.length > 1 ? `<span class="sv-sub"> +${i.bloquants.length - 1}</span>` : ''}` : '<span class="sv-sub">—</span>'}</td>
         <td>${dateFr(i.eta)}</td>
@@ -114,7 +115,8 @@
     const dr = current.drive || {};
     const cloud = !dr.connected ? '' : d.drive_file_id ? `<a class="sv-cloud ok" href="${esc(d.drive_url || dr.folder_url || '#')}" target="_blank" rel="noopener" title="Sur Drive · ${dateTime(d.drive_synced_at || d.uploaded_at)}">☁</a>`
       : d.drive_error ? `<span class="sv-cloud err" title="Drive : ${esc(d.drive_error)}">☁</span>` : `<span class="sv-cloud wait" title="Envoi vers Drive en attente">☁</span>`;
-    return `<span class="sv-file"><a href="/api/stock/bdc/${current.bdc.id}/documents/${d.id}" target="_blank" rel="noopener" title="${esc(d.nom)} · ${dateTime(d.uploaded_at)}">${esc(d.nom)}</a>${cloud}<button class="sv-x" data-act="deldoc" data-id="${d.id}" title="Supprimer">×</button></span>`;
+    const del = d.shared ? `<a class="sv-shared" href="#bdc/${d.shared_with.id}" title="Document d'expédition porté par ${esc(d.shared_with.reference)} — se supprime depuis cette commande">⇄</a>` : `<button class="sv-x" data-act="deldoc" data-id="${d.id}" title="Supprimer">×</button>`;
+    return `<span class="sv-file"><a href="/api/stock/bdc/${current.bdc.id}/documents/${d.id}" target="_blank" rel="noopener" title="${esc(d.nom)} · ${dateTime(d.uploaded_at)}">${esc(d.nom)}</a>${cloud}${del}</span>`;
   }
   function tacheRow(t) {
     const docs = t.doc ? current.documents.filter(d => d.type === t.doc) : [];
@@ -128,7 +130,7 @@
       const manque = t.champs ? t.champs.filter(c => current.bdc[c] == null || current.bdc[c] === '').map(c => CHAMP_LABELS[c] || c) : ['contact'];
       state = `<span class="sv-state warn">${esc(manque.join(', '))} → <a href="#" data-act="pane" data-pane="${t.champs ? 'transport' : 'contacts'}">${t.champs ? 'Transport & paiements' : 'Contacts'}</a></span>`;
     } else if (t.aide && AIDE[t.aide]) state = `<a href="#" class="sv-state link" data-act="aide" data-aide="${t.aide}">${AIDE[t.aide][0]}</a>`;
-    const side = t.statut === 'todo' ? `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="na">N/A</button>` : `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="todo">annuler</button>`;
+    const side = (t.shared ? `<a class="sv-shared" href="#bdc/${t.shared_with.id}" title="Élément d'expédition porté par ${esc(t.shared_with.reference)}">⇄ ${esc(t.shared_with.reference)}</a> ` : '') + (t.statut === 'todo' ? `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="na">N/A</button>` : `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="todo">annuler</button>`);
     return `<li class="sv-task ${t.statut}">
       <button class="sv-box" data-act="box" data-code="${t.code}" data-type="${t.type}" data-doc="${t.doc || t.doc_optionnel || ''}" data-statut="${t.statut}" data-champs="${t.champs ? 'transport' : (t.contacts ? 'contacts' : '')}" title="${t.statut === 'todo' ? 'Marquer fait' : 'Annuler'}">${t.statut === 'done' ? '✓' : t.statut === 'na' ? '–' : ''}</button>
       <div class="sv-task-main"><span class="sv-task-label">${esc(t.label)}</span>${t.note ? `<span class="sv-sub">${esc(t.note)}</span>` : ''}<span class="sv-task-state">${state}</span></div>
@@ -159,6 +161,11 @@
         <div class="sv-head-top">
           <div class="sv-head-main">
             <div class="ui-kicker">Commande fournisseur${b.nom ? ' · ' + esc(b.nom) : ''}${b.reference ? ' · ' + esc(b.numero) : ''}</div>
+            <div class="sv-pills">
+              <label class="sv-type ${esc(b.type_commande)}" title="Type de commande"><select data-act="settype">${Object.entries(s.types || {}).map(([k, l]) => `<option value="${k}" ${b.type_commande === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+              ${s.transport.role === 'suiveuse' ? `<a class="sv-group" href="#bdc/${s.transport.leader.id}" title="Transport porté par cette commande">⇄ expédition avec ${esc(s.transport.leader.reference)}</a>` : ''}
+              ${s.transport.role === 'porteuse' ? `<span class="sv-group" title="Commandes qui suivent cette expédition">⇄ porteuse · ${s.transport.suiveuses.map(f => `<a href="#bdc/${f.id}">${esc(f.reference)}</a>`).join(', ')}</span>` : ''}
+            </div>
             <h2 class="sv-title"><mark class="hl">${esc(ref)}</mark> <span class="sv-title-four">${esc(b.fournisseur_nom || '?')}</span></h2>
           </div>
           <div class="sv-head-actions">
@@ -239,13 +246,26 @@
               <label>Complément à payer avant le<input type="date" name="complement_echeance" value="${dateInput(b.complement_echeance)}"></label>
               <label>Complément payé le<input type="date" name="complement_date" value="${dateInput(b.complement_date)}"></label>
             </fieldset>
+            ${b.type_commande === 'distributeur' ? `<fieldset><legend>Distributeur (drop-ship)</legend>
+              <label>Distributeur<input name="distributeur_nom" value="${esc(b.distributeur_nom || 'ELVETIS')}"></label>
+              <label>N° de commande ELVETIS<input name="distributeur_numero" value="${esc(b.distributeur_numero || '')}" placeholder="bon de commande distributeur"></label>
+              <label>Livraison prévue chez le distributeur<input type="date" name="distributeur_date_livraison" value="${dateInput(b.distributeur_date_livraison)}"></label>
+            </fieldset>` : ''}
             <fieldset><legend>Liens</legend>
-              <label>Commande distributeur liée (id)<input type="number" name="commande_distributeur_id" value="${b.commande_distributeur_id || ''}" placeholder="ELVETIS"></label>
               <label>Dossier Drive<input name="drive_url" value="${esc(b.drive_url || '')}" placeholder="https://drive.google.com/…"></label>
             </fieldset>
           </div>
+          ${s.transport.role === 'suiveuse' ? `<div class="sv-shared-note">Les champs de transport (mode, navire, ETD, ETA, devis, n° de réception VS) sont ceux de l'expédition portée par <a href="#bdc/${s.transport.leader.id}">${esc(s.transport.leader.reference)}</a> : les modifier ici les modifie pour toutes les commandes de l'expédition.</div>` : ''}
           <div class="sv-form-foot"><button class="btn btn-ghost btn-sm" type="submit">Enregistrer</button></div>
         </form>
+        <div class="sv-pane sv-group-pane" id="svPane-transport-group" ${activePane !== 'transport' ? 'hidden' : ''}>
+          <fieldset class="sv-fieldset"><legend>Expédition groupée</legend>
+            ${s.transport.role === 'suiveuse' ? `<p class="sv-sub">Cette commande voyage avec <a href="#bdc/${s.transport.leader.id}"><b>${esc(s.transport.leader.reference)}</b></a>${s.transport.leader.fournisseur_nom ? ' (' + esc(s.transport.leader.fournisseur_nom) + ')' : ''}, qui porte le devis, le transport, le n° de réception VS, la facture transitaire et l'IMA.</p><button class="btn btn-ghost btn-sm" data-act="degrouper">Dégrouper</button>`
+            : s.transport.role === 'porteuse' ? `<p class="sv-sub">Cette commande porte l'expédition de : ${s.transport.suiveuses.map(f => `<a href="#bdc/${f.id}"><b>${esc(f.reference)}</b></a>`).join(', ')}. Pour dégrouper, ouvre la commande suiveuse.</p>`
+            : `<p class="sv-sub">Deux commandes (même fournisseur ou non) peuvent voyager ensemble : devis transitaire, transport, n° de réception VS, facture transitaire et IMA sont alors partagés, et l'ETA est commune.</p>
+               <div class="sv-group-form"><select id="svGroupWith"><option value="">— Regrouper le transport avec… —</option></select><button class="btn btn-ghost btn-sm" data-act="grouper">Regrouper</button></div>`}
+          </fieldset>
+        </div>
 
         <div class="sv-pane" id="svPane-contacts" ${activePane !== 'contacts' ? 'hidden' : ''}>
           <div class="sv-contacts">${s.contacts.map(c => contactRow(c)).join('')}${s.contacts.length ? '' : contactRow({ role: 'transitaire' }, true)}</div>
@@ -263,7 +283,7 @@
   function showPane(k) {
     activePane = k;
     document.querySelectorAll('#suiviDetail .sv-tab').forEach(b => b.classList.toggle('active', b.dataset.pane === k));
-    document.querySelectorAll('#suiviDetail .sv-pane').forEach(p => { p.hidden = p.id !== `svPane-${k}`; });
+    document.querySelectorAll('#suiviDetail .sv-pane').forEach(p => { p.hidden = !(p.id === `svPane-${k}` || p.id === `svPane-${k}-group`); });
     const card = document.querySelector('#suiviDetail .sv-tabs-card');
     if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); card.classList.add('sv-flash'); setTimeout(() => card.classList.remove('sv-flash'), 1200); }
   }
@@ -289,6 +309,8 @@
       else if (act === 'valider') { e.preventDefault(); if (current.prix.nb_alertes && !confirm(`${current.prix.nb_alertes} ligne(s) avec un écart de prix. Valider quand même ?`)) return; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/valider`, { force: false }), 'Commande validée')); }
       else if (act === 'archiver') { e.preventDefault(); if (!confirm('Archiver cette commande ? Elle sortira des commandes en cours.')) return; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/archiver`, {}), 'Commande archivée')); }
       else if (act === 'excel') { e.preventDefault(); if (window.downloadBdcXlsx) window.downloadBdcXlsx(id); }
+      else if (act === 'grouper') { e.preventDefault(); const sel = $('svGroupWith'); const avec = sel && sel.value; if (!avec) { toast('Choisis une commande', 'err'); return; } activePane = 'transport'; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/transport/grouper`, { avec_bdc_id: Number(avec) }), 'Transport regroupé')); }
+      else if (act === 'degrouper') { e.preventDefault(); if (!confirm('Dégrouper cette commande de l\'expédition ? Elle gardera ses propres champs de transport (vides).')) return; activePane = 'transport'; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/transport/degrouper`, {}), 'Transport dégroupé')); }
       else if (act === 'drivesync') { e.preventDefault(); el.disabled = true; el.textContent = 'Synchronisation…'; try { const r = await run(() => api('POST', `/api/stock/bdc/${id}/drive/sync`, {}), null); toast(r.errors ? `${r.uploaded} envoyé(s), ${r.errors} erreur(s)` : `${r.uploaded} fichier(s) envoyé(s) sur Drive`, r.errors ? 'err' : 'ok'); refresh(r.suivi); } catch { renderDetail(); } }
       else if (act === 'aide') { e.preventDefault(); aide(el.dataset.aide); }
       else if (act === 'deldoc') { e.preventDefault(); if (!confirm('Supprimer ce document ?')) return; refresh(await run(() => api('DELETE', `/api/stock/bdc/${id}/documents/${el.dataset.id}`), 'Document supprimé')); }
@@ -297,6 +319,20 @@
       else if (act === 'savecontacts') { e.preventDefault(); const contacts = [...box.querySelectorAll('.sv-contact')].map(r => ({ role: r.querySelector('[name=role]').value, nom: r.querySelector('[name=nom]').value.trim(), email: r.querySelector('[name=email]').value.trim(), tel: r.querySelector('[name=tel]').value.trim() })).filter(c => c.nom || c.email); activePane = 'contacts'; refresh(await run(() => api('PUT', `/api/stock/bdc/${id}/contacts`, { contacts }), 'Contacts enregistrés')); }
     });
     $('svFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) upload(e.target.dataset.type, f); });
+    // Type de commande (select dans l'en-tête) — change les tâches attendues.
+    const typeSel = box.querySelector('[data-act=settype]');
+    if (typeSel) typeSel.addEventListener('change', async () => {
+      const type = typeSel.value;
+      if (!confirm(`Passer cette commande en « ${typeSel.options[typeSel.selectedIndex].text} » ? Les tâches attendues changent (VS ↔ ELVETIS).`)) { typeSel.value = current.bdc.type_commande; return; }
+      refresh(await run(() => api('PUT', `/api/stock/bdc/${id}/infos`, { type_commande: type }), 'Type de commande modifié'));
+    });
+    // Regroupement : liste des autres commandes en cours (toutes phases sauf archivée).
+    const gsel = $('svGroupWith');
+    if (gsel) api('GET', '/api/stock/bdc/suivi').then(d => {
+      (d.items || []).filter(i => i.id !== id && i.phase !== 'archive' && i.transport_role !== 'suiveuse').forEach(i => {
+        const o = document.createElement('option'); o.value = i.id; o.textContent = `${i.reference || i.numero} · ${i.fournisseur_nom || '?'} · ${i.phase_label}${i.transport_role === 'porteuse' ? ' · porteuse' : ''}`; gsel.appendChild(o);
+      });
+    }).catch(() => {});
     box.querySelectorAll('.sv-docrow').forEach(z => {
       z.addEventListener('dragover', (e) => { e.preventDefault(); z.classList.add('over'); });
       z.addEventListener('dragleave', () => z.classList.remove('over'));
@@ -334,6 +370,7 @@
   function aide(code) {
     const id = current.bdc.id;
     if (code === 'comparatif_prix') showPane('lignes');
+    else if (code === 'distributeur') showPane('transport');
     else if (code === 'receptionner') { if (window.openReceptionModal) window.openReceptionModal(id); }
     else if (code === 'commande_distributeur') { history.replaceState(null, '', location.pathname); document.querySelector('#tab-bdc .subtab-btn[data-subtab="distributeurs"]').click(); }
     else if (code === 'valider' || code === 'archiver') { const b = $('suiviDetail').querySelector(`[data-act=${code}]`); if (b) b.click(); }

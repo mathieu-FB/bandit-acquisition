@@ -280,6 +280,9 @@ function init() {
   // BDC nom : label libre saisi par l'utilisateur (distinct du numero auto).
   // Utile pour retrouver la commande dans l'historique ("Réappro Colliers essentielle Aug 2026").
   safeAlter(`ALTER TABLE stock_bdc ADD COLUMN nom TEXT`);
+  // type_commande : 'stock' (entre en stock VS) ou 'distributeur' (drop-ship, ne touche pas le stock VS).
+  // Déclaré ici car la requête selectBdcLignesForSku le lit (préparée avant l'init du suivi).
+  safeAlter(`ALTER TABLE stock_bdc ADD COLUMN type_commande TEXT`);
   // Migration stock_parametres_famille : ajout shopify_tag_filter dans la PK.
   // SQLite ne permet pas ALTER TABLE pour changer la PK → recréation avec copie.
   // Détecte l'absence de la colonne pour n'exécuter qu'une fois.
@@ -569,6 +572,7 @@ function prepareStatements() {
       FROM stock_bdc_lignes l
       JOIN stock_bdc b ON b.id = l.bdc_id
       WHERE l.sku = ? AND b.statut IN ('envoye', 'confirme', 'expedie')
+        AND COALESCE(b.type_commande, 'stock') != 'distributeur'
       ORDER BY b.date_eta
     `),
 
