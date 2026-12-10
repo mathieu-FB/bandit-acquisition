@@ -6649,6 +6649,17 @@ app.post('/api/stock/bdc/:id/mails/send', async (req, res) => {
   try { res.json(await stockMails.send(Number(req.params.id), req.body || {})); }
   catch (err) { res.status(/introuvable|inconnu/.test(err.message) ? 404 : /SendGrid|destinataire|vide/.test(err.message) ? 400 : 502).json({ error: err.message }); }
 });
+// Purge définitive des commandes fournisseurs sauf celles à garder : GET = aperçu (keep=REF1,REF2), POST {keep:[…], confirm:true}.
+app.get('/api/stock/bdc-purge', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.purger({ keep: String(req.query.keep || '').split(','), dryRun: true })); } catch (err) { res.status(400).json({ error: err.message }); }
+});
+app.post('/api/stock/bdc-purge', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const b = req.body || {};
+  if (b.confirm !== true) return res.status(400).json({ error: 'confirm:true requis (suppression définitive)' });
+  try { res.json(stockSuivi.purger({ keep: b.keep || [], dryRun: false })); } catch (err) { res.status(400).json({ error: err.message }); }
+});
 // Sorties B2B : drafts Shopify B2B ouverts → commandes distributeur « à livrer » (lues par le moteur)
 app.get('/api/stock/b2b-drafts/status', (req, res) => {
   if (!requireAdmin(req, res)) return;
