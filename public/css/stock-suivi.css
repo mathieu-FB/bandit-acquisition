@@ -27,10 +27,11 @@
 /* ---- Pastilles ---- */
 .sv-phase { display: inline-block; font: 800 10px/1 var(--display); text-transform: uppercase; letter-spacing: .12em; padding: 5px 8px; background: var(--charbon); color: #fff; white-space: nowrap; }
 .sv-phase.p0 { background: #fff; color: var(--charbon); border: 1px solid var(--border-strong); }
-.sv-phase.p1, .sv-phase.p2, .sv-phase.p3 { background: var(--jaune); color: var(--charbon); }
-.sv-phase.p4 { background: var(--info-bg); color: var(--info); }
-.sv-phase.p5 { background: var(--green-bg); color: var(--green); }
-.sv-phase.p6 { background: var(--paper); color: var(--text-muted); border: 1px solid var(--border); }
+/* 0 validation · 1 acompte · 2 production en cours · 3 production terminée · 4 devis transit · 5 transit · 6 réception · 7 archivée */
+.sv-phase.p1, .sv-phase.p2, .sv-phase.p3, .sv-phase.p4 { background: var(--jaune); color: var(--charbon); }
+.sv-phase.p5 { background: var(--info-bg); color: var(--info); }
+.sv-phase.p6 { background: var(--green-bg); color: var(--green); }
+.sv-phase.p7 { background: var(--paper); color: var(--text-muted); border: 1px solid var(--border); }
 .sv-chip { display: inline-block; font: 700 11px/1.2 var(--body); padding: 4px 7px; margin: 2px 4px 2px 0; border: 1px solid; }
 .sv-chip.crit { background: var(--red-bg); color: var(--red); border-color: var(--red); }
 .sv-chip.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber); }

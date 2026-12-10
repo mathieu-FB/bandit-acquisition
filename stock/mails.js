@@ -79,7 +79,7 @@ const emailsOf = (c, role) => c.contacts(role).map(x => x.email);
 const TEMPLATES = {
   demande_devis_transitaire: {
     label: 'Demande de devis au transitaire', lang: 'fr', shipment: true, tache: 'envoye_transitaire', attach: ['modele_pl_invoice', 'packing_list'],
-    phases: ['production', 'devis_transit'], aide: 'mail_transitaire',
+    phases: ['production_en_cours', 'production', 'devis_transit'], aide: 'mail_transitaire',
     to: (c) => emailsOf(c, 'transitaire').length ? emailsOf(c, 'transitaire') : [P('transitaire_email')], cc: () => [],
     manque_to: 'Aucun contact transitaire : ajoute-le dans l\'onglet Contacts (ou renseigne « Transitaire par défaut » dans Paramètres).',
     subject: (c) => `Demande de devis transport — ${c.refStr} · ${c.fourStr}`,
@@ -122,7 +122,7 @@ Pouvez-vous nous communiquer le numéro de réception à transmettre au transita
 Merci d'avance,`,
   },
   carton_marks_fournisseur: {
-    label: 'Carton marks au fournisseur', lang: 'en', attach: ['carton_marks'], phases: ['production', 'devis_transit'], aide: 'carton_marks',
+    label: 'Carton marks au fournisseur', lang: 'en', attach: ['carton_marks'], phases: ['production_en_cours', 'production', 'devis_transit'], aide: 'carton_marks',
     to: (c) => [...emailsOf(c, 'fournisseur'), (c.s.fournisseur || {}).email], cc: () => [],
     manque_to: 'Aucun email fournisseur : renseigne-le dans la fiche fournisseur (Paramètres) ou dans Contacts.',
     subject: (c) => `Carton marks — PO ${c.s.bdc.reference || c.s.bdc.numero}`,

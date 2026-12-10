@@ -13,7 +13,7 @@
   const timeFr = (ms) => new Date(ms).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   const SUBTABS = ['suivi', 'suivi-detail', 'nouveau', 'en-cours', 'historique', 'assignations'];
   const AIDE = { comparatif_prix: ['Voir les prix', 'lignes'], commande_distributeur: ['Commandes distributeur', null], receptionner: ['Saisir la réception', null], valider: ['Valider la commande', null], archiver: ['Archiver', null] };
-  const CHAMP_LABELS = { acompte_montant: 'montant', acompte_date: 'date', complement_montant: 'montant', complement_date: 'date', numero_reception_vs: 'n° de réception', mode_transport: 'mode', date_eta: 'ETA', distributeur_numero: 'n° de commande ELVETIS' };
+  const CHAMP_LABELS = { acompte_montant: 'montant', acompte_date: 'date', complement_montant: 'montant', complement_date: 'date', numero_reception_vs: 'n° de réception', mode_transport: 'mode', date_eta: 'ETA', distributeur_numero: 'n° de commande ELVETIS', date_fin_production_prevue: 'date de fin de production' };
   AIDE.distributeur = ['Renseigner la commande ELVETIS', 'transport'];
   // Lot 3 : génération du modèle PL + invoice et mails pré-remplis (le 2e élément = modèle de mail).
   AIDE.generer_pl_invoice = ['Générer packing list + invoice (template transitaire)', null];
@@ -107,7 +107,7 @@
   function refresh(s) { current = s; renderDetail(); }
 
   // Stepper en flèche : chevrons SVG — atteint = charbon, en cours = jaune, à venir = pointillé.
-  const PHASE_SHORT = { validation: 'Validation', acompte: 'Acompte payé', production: 'Production', devis_transit: 'Devis transit.', transit: 'En transit', reception: 'Réception', archive: 'Archivée' };
+  const PHASE_SHORT = { validation: 'Validation', acompte: 'Acompte payé', production_en_cours: 'Production', production: 'Prod. terminée', devis_transit: 'Devis transit.', transit: 'En transit', reception: 'Réception', archive: 'Archivée' };
   function stepperSvg(phases, jours) {
     const n = phases.length, W = 1000, H = 44, k = 11, w = W / n;
     const chev = (i) => { const x = i * w, l = i === 0 ? x : x + k, r = x + w - k; return `M${x},1 L${r},1 L${x + w},${H / 2} L${r},${H - 1} L${x},${H - 1} L${l},${H / 2} Z`; };
@@ -162,7 +162,7 @@
       : act.type === 'saisie' ? `<button class="btn btn-primary" data-act="pane" data-pane="${act.champs ? 'transport' : 'contacts'}">Renseigner</button>`
       : act.aide && AIDE[act.aide] ? `<button class="btn btn-primary" data-act="aide" data-aide="${act.aide}">${AIDE[act.aide][0]}</button>`
       : `<button class="btn btn-primary" data-act="tache" data-code="${act.code}" data-statut="done">Marquer fait</button>`;
-    const datesCles = [['Validée', s.dates.validation], ['Acompte payé', dateInput(b.acompte_date)], ['Devis demandé', s.dates.demande_devis], ['Complément dû', s.dates.complement_echeance], ['Complément payé', dateInput(b.complement_date)], ['Départ (ETD)', s.dates.etd], ['ETA', s.dates.eta], ['Réception', s.dates.reception], ['Archivée', s.dates.archive]].filter(x => x[1]);
+    const datesCles = [['Validée', s.dates.validation], ['Acompte payé', dateInput(b.acompte_date)], ['Fin de production prévue', s.dates.fin_production], ['Devis demandé', s.dates.demande_devis], ['Complément dû', s.dates.complement_echeance], ['Complément payé', dateInput(b.complement_date)], ['Départ (ETD)', s.dates.etd], ['ETA', s.dates.eta], ['Réception', s.dates.reception], ['Archivée', s.dates.archive]].filter(x => x[1]);
 
     const nbDocs = s.doc_types.filter(d => d.nb).length;
     const etaDj = s.dates.eta ? Math.round((new Date(s.dates.eta + 'T12:00:00') - new Date()) / 86400000) : null;
@@ -244,6 +244,9 @@
 
         <form class="sv-pane" id="svPane-transport" ${activePane !== 'transport' ? 'hidden' : ''}>
           <div class="sv-form">
+            <fieldset><legend>Production</legend>
+              <label>Fin de production annoncée par le fournisseur<input type="date" name="date_fin_production_prevue" value="${dateInput(b.date_fin_production_prevue)}"></label>
+            </fieldset>
             <fieldset><legend>Transport</legend>
               <label>Mode<select name="mode_transport"><option value="">—</option><option value="avion" ${b.mode_transport === 'avion' ? 'selected' : ''}>Avion</option><option value="mer" ${b.mode_transport === 'mer' ? 'selected' : ''}>Mer</option></select></label>
               <label>Navire / vol<input name="transport_infos" value="${esc(b.transport_infos || '')}" placeholder="MSC Anna, AF1234…"></label>
