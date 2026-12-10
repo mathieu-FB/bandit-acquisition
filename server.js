@@ -191,6 +191,8 @@ app.use((req, res, next) => {
   }
   // /mcp sans clé : access token OAuth (401 + WWW-Authenticate sinon — jamais de redirect login).
   if (req.path === '/mcp' || req.path.startsWith('/mcp/')) {
+    // Trace des refus (la route /mcp ne voit jamais ces requêtes).
+    res.on('finish', () => { if (res.statusCode === 401 || res.statusCode === 403) console.log(`[MCP] ${req.method} ${req.path} refusé ${res.statusCode} — auth="${bearer ? 'bearer ' + bearer.slice(0, 6) + '…' : 'aucune'}" accept="${req.headers.accept || ''}"`); });
     if (!mcpOAuth) return res.status(401).json({ error: 'Non autorisé' });
     return mcpOAuth.bearer(req, res, () => {
       req.userRole = 'admin';
