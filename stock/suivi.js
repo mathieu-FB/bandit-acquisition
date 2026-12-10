@@ -16,6 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const cache = require('../cache');
 const stockDb = require('./db');
+const drive = require('./drive');
 
 const DOC_TYPES = {
   proforma: { label: 'Proforma / facture finale fournisseur' },
@@ -103,7 +104,7 @@ function init({ docsDir: dir }) {
   [
     'reference TEXT', 'phase TEXT', 'phase_since INTEGER', 'date_validation INTEGER', 'mode_transport TEXT', 'transport_infos TEXT',
     'etd INTEGER', 'numero_reception_vs TEXT', 'commande_distributeur_id INTEGER', 'acompte_montant REAL', 'acompte_date INTEGER',
-    'complement_montant REAL', 'complement_date INTEGER', 'complement_echeance INTEGER', 'date_demande_devis INTEGER', 'archived_at INTEGER', 'drive_url TEXT',
+    'complement_montant REAL', 'complement_date INTEGER', 'complement_echeance INTEGER', 'date_demande_devis INTEGER', 'archived_at INTEGER', 'drive_url TEXT', 'drive_folder_id TEXT',
   ].forEach(col => safeAlter(`ALTER TABLE stock_bdc ADD COLUMN ${col}`));
   safeAlter(`ALTER TABLE stock_fournisseurs ADD COLUMN code TEXT`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_bdc_reference ON stock_bdc(reference)`);
@@ -112,7 +113,9 @@ function init({ docsDir: dir }) {
     done_at INTEGER, note TEXT, PRIMARY KEY (bdc_id, code))`);
   db.exec(`CREATE TABLE IF NOT EXISTS stock_bdc_documents (
     id INTEGER PRIMARY KEY AUTOINCREMENT, bdc_id INTEGER NOT NULL, type TEXT NOT NULL, nom TEXT NOT NULL,
-    mime TEXT, taille INTEGER, chemin TEXT NOT NULL, uploaded_at INTEGER NOT NULL, drive_url TEXT)`);
+    mime TEXT, taille INTEGER, chemin TEXT NOT NULL, uploaded_at INTEGER NOT NULL, drive_url TEXT,
+    drive_file_id TEXT, drive_error TEXT, drive_synced_at INTEGER)`);
+  ['drive_file_id TEXT', 'drive_error TEXT', 'drive_synced_at INTEGER'].forEach(col => safeAlter(`ALTER TABLE stock_bdc_documents ADD COLUMN ${col}`));
   db.exec(`CREATE INDEX IF NOT EXISTS idx_stock_bdc_documents_bdc ON stock_bdc_documents(bdc_id)`);
   db.exec(`CREATE TABLE IF NOT EXISTS stock_bdc_contacts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, bdc_id INTEGER NOT NULL, role TEXT NOT NULL, nom TEXT, email TEXT, tel TEXT)`);
@@ -130,7 +133,12 @@ function init({ docsDir: dir }) {
     taches: db.prepare(`SELECT * FROM stock_bdc_taches WHERE bdc_id = ?`),
     setTache: db.prepare(`INSERT INTO stock_bdc_taches (bdc_id, code, statut, done_at, note) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(bdc_id, code) DO UPDATE SET statut = excluded.statut, done_at = excluded.done_at, note = COALESCE(excluded.note, stock_bdc_taches.note)`),
-    docs: db.prepare(`SELECT id, bdc_id, type, nom, mime, taille, uploaded_at, drive_url FROM stock_bdc_documents WHERE bdc_id = ? ORDER BY uploaded_at`),
+    docs: db.prepare(`SELECT id, bdc_id, type, nom, mime, taille, uploaded_at, drive_url, drive_file_id, drive_error, drive_synced_at FROM stock_bdc_documents WHERE bdc_id = ? ORDER BY uploaded_at`),
+    docsForDrive: db.prepare(`SELECT id, type, nom, mime, chemin, drive_file_id, drive_error FROM stock_bdc_documents WHERE bdc_id = ? ORDER BY uploaded_at`),
+    setDocDrive: db.prepare(`UPDATE stock_bdc_documents SET drive_file_id = COALESCE(@file_id, drive_file_id), drive_url = COALESCE(@url, drive_url), drive_error = @error, drive_synced_at = CASE WHEN @file_id IS NULL THEN drive_synced_at ELSE @now END WHERE id = @id`),
+    setBdcDrive: db.prepare(`UPDATE stock_bdc SET drive_folder_id = ?, drive_url = ?, updated_at = ? WHERE id = ?`),
+    pendingDrive: db.prepare(`SELECT DISTINCT b.id FROM stock_bdc b LEFT JOIN stock_bdc_documents d ON d.bdc_id = b.id AND d.drive_file_id IS NULL
+      WHERE b.reference IS NOT NULL AND b.statut NOT IN ('annule') AND (b.drive_folder_id IS NULL OR d.id IS NOT NULL)`),
     doc: db.prepare(`SELECT * FROM stock_bdc_documents WHERE id = ? AND bdc_id = ?`),
     insDoc: db.prepare(`INSERT INTO stock_bdc_documents (bdc_id, type, nom, mime, taille, chemin, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
     delDoc: db.prepare(`DELETE FROM stock_bdc_documents WHERE id = ? AND bdc_id = ?`),
@@ -142,6 +150,18 @@ function init({ docsDir: dir }) {
     insJournal: db.prepare(`INSERT INTO stock_bdc_journal (bdc_id, ts, kind, message, meta) VALUES (?, ?, ?, ?, ?)`),
     param: db.prepare(`SELECT value FROM stock_parametres_globaux WHERE key = ?`),
   };
+
+  // Accès données pour la synchro Drive (drive.js ne dépend pas de ce module).
+  drive.configure({
+    getBdcContext: (id) => {
+      const bdc = st.bdc.get(id);
+      if (!bdc) return null;
+      return { bdc, fournisseur: stockDb.getFournisseurById(bdc.fournisseur_id), documents: st.docsForDrive.all(id).map(d => ({ ...d, abspath: path.join(docsDir, d.chemin) })) };
+    },
+    setBdcDrive: (id, { folder_id, url }) => { st.setBdcDrive.run(folder_id, url, now(), id); journal(id, 'drive', `Dossier Drive créé`, { folder_id, url }); },
+    setDocDrive: (docId, { file_id = null, url = null, error = null }) => st.setDocDrive.run({ id: docId, file_id, url, error, now: now() }),
+    listPendingBdcIds: () => st.pendingDrive.all().map(r => r.id),
+  });
 }
 
 // ------------------------------------------------------------
@@ -303,6 +323,11 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
     journal: st.journal.all(id, journalLimit).map(j => ({ ...j, meta: j.meta ? JSON.parse(j.meta) : null })),
     prix,
     dates: { validation: toDay(bdc.date_validation), demande_devis: toDay(bdc.date_demande_devis), etd: toDay(bdc.etd), eta: toDay(bdc.date_eta), reception: toDay(bdc.date_reception_reelle), complement_echeance: toDay(bdc.complement_echeance), archive: toDay(bdc.archived_at) },
+    drive: {
+      connected: drive.isConnected(), folder_url: bdc.drive_url || null, folder_id: bdc.drive_folder_id || null,
+      pending: documents.filter(d => !d.drive_file_id && !d.drive_error).length, errors: documents.filter(d => !d.drive_file_id && d.drive_error).length,
+      synced: documents.filter(d => d.drive_file_id).length, folder_name: bdc.reference ? drive.folderNameFor(bdc) : null,
+    },
   };
 }
 
@@ -386,6 +411,7 @@ function addDocument(id, { type, nom, mime, buffer }) {
   const r = st.insDoc.run(id, type, nom || safe, mime || null, buffer.length, path.join(String(id), file), now());
   journal(id, 'document', `Document déposé : ${DOC_TYPES[type].label} (${nom || safe})`, { doc_id: r.lastInsertRowid, type });
   avancerSiComplete(id);
+  drive.syncBdcSoon(id); // pousse le fichier dans le dossier Drive (si connecté et commande validée)
   return getSuivi(id);
 }
 function getDocumentFile(id, docId) {
@@ -398,6 +424,7 @@ function deleteDocument(id, docId) {
   if (!d) throw new Error('document introuvable');
   st.delDoc.run(docId, id);
   try { fs.unlinkSync(path.join(docsDir, d.chemin)); } catch { /* déjà absent */ }
+  if (d.drive_file_id) drive.trashFileSoon(d.drive_file_id);
   journal(id, 'document', `Document supprimé : ${(DOC_TYPES[d.type] || {}).label || d.type} (${d.nom})`, { doc_id: docId, type: d.type });
   return getSuivi(id);
 }
@@ -454,6 +481,7 @@ function valider(id, { force = false } = {}) {
   stockDb.updateBdcMeta(id, { statut: 'confirme' });
   journal(id, 'validation', `Commande validée — référence ${reference}`, { reference, force });
   avancerSiComplete(id);
+  drive.syncBdcSoon(id); // crée le dossier Drive (si connecté) sans bloquer la réponse
   return getSuivi(id);
 }
 

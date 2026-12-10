@@ -328,6 +328,21 @@
       </section>
     </section>
     <section id="tab-parametres" hidden>
+      <!-- 0. Google Drive (synchro des dossiers de commande) -->
+      <div class="group" id="driveCard">
+        <div class="group-header">
+          <div>
+            <div class="name">0. Google Drive</div>
+            <div class="stats">Les documents de chaque commande validée sont rangés dans <code>RACINE / Fournisseur / COMMANDES / AAAA-MM-DD - RÉF</code>.</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <a class="action-btn" id="driveConnectBtn" href="/api/drive/auth" hidden>Connecter Google Drive</a>
+            <button class="action-btn" id="driveDisconnectBtn" hidden>Déconnecter</button>
+          </div>
+        </div>
+        <div id="driveStatus" style="padding:14px 18px;" class="sv-drive-status">Chargement…</div>
+      </div>
+
       <!-- 1. Adresse + contact + email -->
       <div class="group">
         <div class="group-header">
