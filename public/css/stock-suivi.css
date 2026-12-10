@@ -89,6 +89,7 @@
 .sv-doc small { color: var(--text-muted); white-space: nowrap; }
 .sv-x { background: none; border: 0; cursor: pointer; color: var(--text-muted); font-size: 16px; line-height: 1; padding: 0 4px; }
 .sv-x:hover { color: var(--red); }
+.sv-drop input[type=file] { display: none !important; }
 .sv-drop { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px; border: 1px dashed var(--border-strong); cursor: pointer; font: 700 11.5px var(--body); color: var(--text-secondary); margin-top: auto; }
 .sv-drop:hover { border-color: var(--charbon); color: var(--charbon); }
 .sv-drop small { font-weight: 400; font-size: 10.5px; color: var(--text-muted); }
