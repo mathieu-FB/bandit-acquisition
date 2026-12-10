@@ -41,6 +41,13 @@ app.use(express.json());
 
 const AUTH_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+// Clé API du serveur MCP (/mcp) — absente = MCP désactivé.
+const MCP_API_KEY = process.env.MCP_API_KEY || '';
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
 
 // SHARE_TOKENS format: "label:token:tabs,tabs;label2:token2:tabs"
 // e.g. "equipe:abc123:ecommerce,amazon;freelance:def456:ecommerce"
@@ -153,6 +160,19 @@ app.use((req, res, next) => {
   // Routes SAV : basic auth htpasswd via env vars, indépendant du cookie admin.
   if (req.path.startsWith('/sav-') || req.path.startsWith('/api/sav/')) {
     return savBasicAuth(req, res, next);
+  }
+
+  // Clé API (serveur MCP + appels loopback des tools) : équivaut à admin.
+  const bearer = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (MCP_API_KEY && bearer && safeEqual(bearer, MCP_API_KEY)) {
+    req.userRole = 'admin';
+    req.userTabs = ['all'];
+    req.viaApiKey = true;
+    return next();
+  }
+  // /mcp sans clé valide → 401 JSON (jamais de redirect login pour un client MCP).
+  if (req.path === '/mcp' || req.path.startsWith('/mcp/')) {
+    return res.status(401).json({ error: 'Non autorisé' });
   }
 
   const cookies = parseCookies(req);
@@ -6505,6 +6525,26 @@ app.post('/api/stock/referentiel/assign-fournisseur', express.json(), (req, res)
 });
 
 // Référentiel — détail d'un SKU (avec stock, prévisions récentes, en-cours)
+// Overrides d'un SKU (fournisseur par défaut, MOQ, colisage, lead time, couverture, actif).
+// Clé absente = inchangée ; clé à null = effacée (sémantique de updateReferentielOverrides).
+app.put('/api/stock/referentiel/:sku/overrides', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const ALLOWED = ['fournisseur_defaut_id', 'moq', 'colisage', 'lead_time_jours', 'couverture_visee_jours', 'couverture_visee_source', 'actif'];
+  const body = req.body || {};
+  const overrides = {};
+  for (const k of ALLOWED) if (k in body) overrides[k] = body[k];
+  if (!Object.keys(overrides).length) return res.status(400).json({ error: `Aucun champ override fourni (${ALLOWED.join(', ')})` });
+  const sku = String(req.params.sku || '').trim();
+  if (!stockDb.getReferentielSku(sku)) return res.status(404).json({ error: `SKU inconnu: ${sku}` });
+  try {
+    stockDb.updateReferentielOverrides(sku, overrides);
+    res.json({ ok: true, sku, overrides, referentiel: stockDb.getReferentielSku(sku) });
+  } catch (err) {
+    console.error('[Stock] overrides error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/stock/referentiel/:sku', (req, res) => {
   if (!requireAdmin(req, res)) return;
   try {
@@ -8396,6 +8436,13 @@ require('./engines-routes').register(app, {
   B2B_SOURCES, fetchShopifyOrdersBySource, toParisDate, orderNetSalesHT, hasTag,
 });
 subscribers.register(app);
+// Serveur MCP (pilotage depuis Claude) — actif seulement si MCP_API_KEY est définie.
+if (MCP_API_KEY) {
+  require('./mcp-server').register(app, { port: PORT, apiKey: MCP_API_KEY, db: cache.getDb() });
+  console.log('[MCP] Serveur MCP actif sur POST /mcp');
+} else {
+  console.log('[MCP] MCP_API_KEY absente — /mcp désactivé');
+}
 // Abonnés : synchro incrémentale toutes les 2 h
 cron.schedule('17 */2 * * *', () => subscribers.sync().catch(e => console.error('[Subscribers] sync:', e.message)));
 // Coûts produit : synchro quotidienne 4h20 (+ au démarrage si jamais fait)
