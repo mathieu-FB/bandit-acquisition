@@ -263,9 +263,10 @@ function register(app, { port, apiKey, db }) {
       async ({ skus, fournisseur_id }) => okw(await post('/api/stock/referentiel/assign-fournisseur', { skus, fournisseur_id }), `${skus.length} SKU → fournisseur ${fournisseur_id ?? 'aucun'}`),
       { write: true });
 
-    tool('stock_referentiel_override', 'Modifie les overrides d\'un SKU : fournisseur_defaut_id, moq, colisage, lead_time_jours, couverture_visee_jours, actif. null efface la valeur ; champ absent = inchangé.',
+    tool('stock_referentiel_override', 'Modifie les overrides d\'un SKU : fournisseur_defaut_id, moq, colisage (pcs par carton), lead_time_jours, couverture_visee_jours, actif, et les données carton utilisées par la packing list transitaire et les carton marks : carton_poids_brut (kg), carton_longueur/carton_largeur/carton_hauteur (cm). null efface la valeur ; champ absent = inchangé.',
       { sku: z.string(), fournisseur_defaut_id: z.number().int().nullable().optional(), moq: z.number().nullable().optional(), colisage: z.number().nullable().optional(),
-        lead_time_jours: z.number().nullable().optional(), couverture_visee_jours: z.number().nullable().optional(), actif: z.boolean().optional() },
+        lead_time_jours: z.number().nullable().optional(), couverture_visee_jours: z.number().nullable().optional(), actif: z.boolean().optional(),
+        carton_poids_brut: z.number().nullable().optional(), carton_longueur: z.number().nullable().optional(), carton_largeur: z.number().nullable().optional(), carton_hauteur: z.number().nullable().optional() },
       async ({ sku, ...overrides }) => {
         const body = compact({ ...overrides, actif: overrides.actif === undefined ? undefined : (overrides.actif ? 1 : 0) });
         return okw(await put(`/api/stock/referentiel/${encodeURIComponent(sku)}/overrides`, body), `${sku}: ${JSON.stringify(body)}`);
@@ -409,9 +410,14 @@ function register(app, { port, apiKey, db }) {
       async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/transport/degrouper`, {}); return okw({ transport: r.transport, phase: r.phase, prochaine_action: r.prochaine_action }, `BDC #${id} dégroupé`); },
       { write: true });
 
-    tool('stock_bdc_generer_pl_invoice', 'Génère le modèle packing list + commercial invoice (XLSX) de l\'expédition : toutes les commandes du groupe, une facture par fournisseur, adresses Buyer/Deliver to depuis les paramètres. Stocké comme document « modele_pl_invoice » (coche la tâche, part sur Drive). Renvoie les SKU aux données manquantes (désignation EN, HS code, origine, poids, colisage) à compléter dans le référentiel.',
+    tool('stock_bdc_generer_pl_invoice', 'Remplit le template transitaire (Sparx) : feuilles Packing List + Commercial Invoice, un classeur par fournisseur de l\'expédition (toutes les commandes du groupe), site de livraison LEMPDES (stock VS) ou DOMLOUP (drop-ship). Les classeurs générés précédemment sont remplacés ; stockés comme documents « modele_pl_invoice » (coche la tâche, part sur Drive). Renvoie les SKU aux données manquantes (désignation EN, HS code, origine, colisage, poids brut carton, dimensions carton) à compléter via stock_referentiel_override.',
       { id: z.number().int() },
-      async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/documents/generer/pl-invoice`, {}); return okw({ fichier: r.fichier, nb_lignes: r.nb_lignes, feuilles: r.feuilles, totaux: r.totaux, commandes: r.commandes, manques: r.manques }, `BDC #${id} PL+invoice généré (${r.nb_lignes} lignes)`); },
+      async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/documents/generer/pl-invoice`, {}); return okw({ fichiers: r.fichiers, nb_lignes: r.nb_lignes, site: r.site, totaux: r.totaux, commandes: r.commandes, manques: r.manques }, `BDC #${id} PL+invoice : ${r.fichiers.length} classeur(s), ${r.nb_lignes} lignes`); },
+      { write: true });
+
+    tool('stock_bdc_generer_carton_marks', 'Génère les carton marks depuis le template Word : un document par SKU de la commande, une page par carton (CARTON No. i / N), photo produit Shopify, code-barres EAN-13, CIP, qté par carton, poids net/brut, dimensions carton. Les documents générés précédemment sont remplacés ; stockés comme documents « carton_marks » (coche la tâche). Renvoie les SKU aux données manquantes (colisage, poids, dimensions carton, EAN-13, CIP, photo).',
+      { id: z.number().int() },
+      async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/documents/generer/carton-marks`, {}); return okw({ fichiers: r.fichiers, nb_documents: r.nb_documents, pages: r.pages, manques: r.manques }, `BDC #${id} carton marks : ${r.nb_documents} document(s), ${r.pages} page(s)`); },
       { write: true });
 
     tool('stock_mails_status', 'Configuration des mails du suivi de commande : SendGrid configuré ?, expéditeur, reply-to, copie, signature, modèles disponibles.', {},
