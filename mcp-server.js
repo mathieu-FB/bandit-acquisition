@@ -447,6 +447,14 @@ function register(app, { port, apiKey, db }) {
       async ({ send }) => { const r = await post('/api/stock/suivi/digest', undefined, { send: send ? '1' : undefined }); return okw(strip(r, ['html']), send ? 'digest envoyé' : 'dry-run digest'); },
       { write: true });
 
+    tool('stock_b2b_drafts_status', 'Sorties B2B depuis Shopify : drafts B2B ouverts synchronisés en commandes distributeur « à livrer » (lues par le moteur de réappro), délai de livraison paramétré (b2b_draft_delai_j), dernière synchro, commandes manuelles restantes.', {},
+      () => get('/api/stock/b2b-drafts/status'));
+
+    tool('stock_b2b_drafts_sync', 'Synchronise les drafts Shopify B2B ouverts (tag b2b sur le draft ou le client) avec les commandes distributeur : création / mise à jour des lignes, draft complété → livrée, draft supprimé → annulée. dry_run:true (défaut) ne modifie rien et renvoie ce qui changerait.',
+      { dry_run: z.boolean().optional() },
+      async ({ dry_run = true }) => { const r = await post('/api/stock/b2b-drafts/sync', undefined, { dry: dry_run ? '1' : undefined }); return okw(r, r.ok ? `drafts B2B ${dry_run ? '(dry-run) ' : ''}+${r.created} ~${r.updated} livrées ${r.livrees} annulées ${r.annulees}` : r.reason); },
+      { write: true });
+
     tool('drive_status', 'État de la connexion Google Drive (synchro des dossiers de commande) : configuré, connecté, compte, dossier racine, dernière erreur.', {},
       () => get('/api/drive/status'));
 
