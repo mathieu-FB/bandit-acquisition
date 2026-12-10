@@ -39,6 +39,7 @@ const DOC_TYPES = {
   avis_virement_complement: { label: 'Avis de virement — complément' },
   carton_marks: { label: 'Carton marks' },
   photo_carton_marks: { label: 'Photo des carton marks' },
+  photo_production: { label: 'Photos de la production / contrôle qualité' },
   confirmation_reception: { label: 'Confirmation de réception (entrepôt)' },
   facture_transitaire: { label: 'Facture finale transitaire', shipment: true },
   facture_stock: { label: 'Facture stock (VS) / distributeur (ELVETIS)', labelFor: (b) => isDistrib(b) ? 'Facture distributeur (ELVETIS)' : 'Facture stock (VS)' },
@@ -55,6 +56,11 @@ const PHASES = [
     { code: 'proforma', label: 'Proforma stockée', type: 'doc', doc: 'proforma' },
     { code: 'avis_acompte', label: 'Avis de virement de l\'acompte stocké', type: 'doc', doc: 'avis_virement_acompte', champs: ['acompte_montant', 'acompte_date'] },
     { code: 'infos_distributeur', label: 'Commande ELVETIS renseignée (n° de commande, date de livraison)', type: 'saisie', champs: ['distributeur_numero'], applies: isDistrib, aide: 'distributeur' },
+  ] },
+  { code: 'production_en_cours', label: 'Production en cours', statut: 'confirme', taches: [
+    { code: 'date_fin_production', label: 'Date de fin de production annoncée par le fournisseur', type: 'saisie', champs: ['date_fin_production_prevue'] },
+    // Confirmer sans date annoncée : la date de confirmation devient la fin de production (le champ n'est posé que s'il est vide).
+    { code: 'production_terminee', label: 'Production terminée (confirmée par le fournisseur)', type: 'action', doc_optionnel: 'photo_production', date: 'date_fin_production_prevue' },
   ] },
   { code: 'production', label: 'Production terminée', statut: 'confirme', taches: [
     { code: 'packing_list', label: 'Packing list fournisseur reçue et stockée', type: 'doc', doc: 'packing_list' },
@@ -97,10 +103,10 @@ const SLA_DEFAULTS = {
   suivi_sla_inactivite_j: 10,
   suivi_ecart_prix_pct: 5,
 };
-const INFO_FIELDS = ['mode_transport', 'transport_infos', 'etd', 'date_eta', 'numero_reception_vs', 'commande_distributeur_id',
+const INFO_FIELDS = ['mode_transport', 'transport_infos', 'etd', 'date_eta', 'numero_reception_vs', 'commande_distributeur_id', 'date_fin_production_prevue',
   'acompte_montant', 'acompte_date', 'complement_montant', 'complement_date', 'complement_echeance', 'date_demande_devis', 'drive_url', 'notes',
   'type_commande', 'distributeur_nom', 'distributeur_numero', 'distributeur_date_livraison'];
-const DATE_FIELDS = new Set(['etd', 'date_eta', 'acompte_date', 'complement_date', 'complement_echeance', 'date_demande_devis', 'distributeur_date_livraison']);
+const DATE_FIELDS = new Set(['etd', 'date_eta', 'acompte_date', 'complement_date', 'complement_echeance', 'date_demande_devis', 'distributeur_date_livraison', 'date_fin_production_prevue']);
 const MAX_DOC_BYTES = 20 * 1024 * 1024;
 const ALLOWED_MIME = /^(application\/pdf|image\/(png|jpeg|jpg|webp|heic)|application\/vnd\.openxmlformats-officedocument\.(spreadsheetml\.sheet|wordprocessingml\.document)|application\/vnd\.ms-excel|application\/msword|text\/csv)$/;
 
@@ -122,7 +128,7 @@ function init({ docsDir: dir }) {
     'reference TEXT', 'phase TEXT', 'phase_since INTEGER', 'date_validation INTEGER', 'mode_transport TEXT', 'transport_infos TEXT',
     'etd INTEGER', 'numero_reception_vs TEXT', 'commande_distributeur_id INTEGER', 'acompte_montant REAL', 'acompte_date INTEGER',
     'complement_montant REAL', 'complement_date INTEGER', 'complement_echeance INTEGER', 'date_demande_devis INTEGER', 'archived_at INTEGER', 'drive_url TEXT', 'drive_folder_id TEXT',
-    'type_commande TEXT', 'distributeur_nom TEXT', 'distributeur_numero TEXT', 'distributeur_date_livraison INTEGER', 'transport_bdc_id INTEGER',
+    'type_commande TEXT', 'distributeur_nom TEXT', 'distributeur_numero TEXT', 'distributeur_date_livraison INTEGER', 'transport_bdc_id INTEGER', 'date_fin_production_prevue INTEGER',
   ].forEach(col => safeAlter(`ALTER TABLE stock_bdc ADD COLUMN ${col}`));
   safeAlter(`ALTER TABLE stock_fournisseurs ADD COLUMN code TEXT`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_bdc_reference ON stock_bdc(reference)`);
@@ -323,6 +329,10 @@ function computeBloquants(bdc, tb, phases, docsByTypeShip, lastActivityTs) {
     if (dj < 0) b.push({ level: 'crit', code: 'complement', message: `Complément fournisseur en retard de ${-dj} j`, jours: -dj });
     else if (dj <= sla('suivi_alerte_complement_j')) b.push({ level: 'warn', code: 'complement', message: `Complément fournisseur à payer dans ${dj} j`, jours: dj });
   }
+  if (cur === 'production_en_cours' && bdc.date_fin_production_prevue && bdc.date_fin_production_prevue < now() - DAY) {
+    const d = daysSince(bdc.date_fin_production_prevue);
+    b.push({ level: d >= 7 ? 'crit' : 'warn', code: 'fin_production', message: `Fin de production prévue dépassée de ${d} j sans confirmation du fournisseur`, jours: d });
+  }
   if (cur === 'transit' && tb.date_eta && !bdc.date_reception_reelle && tb.date_eta < now() - DAY) {
     const d = daysSince(tb.date_eta);
     b.push({ level: 'crit', code: 'eta', message: `ETA dépassée de ${d} j sans réception`, jours: d });
@@ -391,7 +401,7 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
     contacts,
     journal: st.journal.all(id, journalLimit).map(j => ({ ...j, meta: j.meta ? JSON.parse(j.meta) : null })),
     prix,
-    dates: { validation: toDay(bdc.date_validation), demande_devis: toDay(tb.date_demande_devis), etd: toDay(tb.etd), eta: toDay(tb.date_eta), reception: toDay(bdc.date_reception_reelle), complement_echeance: toDay(bdc.complement_echeance), archive: toDay(bdc.archived_at), distributeur_livraison: toDay(bdc.distributeur_date_livraison) },
+    dates: { validation: toDay(bdc.date_validation), fin_production: toDay(bdc.date_fin_production_prevue), demande_devis: toDay(tb.date_demande_devis), etd: toDay(tb.etd), eta: toDay(tb.date_eta), reception: toDay(bdc.date_reception_reelle), complement_echeance: toDay(bdc.complement_echeance), archive: toDay(bdc.archived_at), distributeur_livraison: toDay(bdc.distributeur_date_livraison) },
     drive: {
       connected: drive.isConnected(), folder_url: bdc.drive_url || null, folder_id: bdc.drive_folder_id || null,
       pending: own.documents.filter(d => !d.drive_file_id && !d.drive_error).length, errors: own.documents.filter(d => !d.drive_file_id && d.drive_error).length,
@@ -421,7 +431,7 @@ function listSuivi({ includeArchived = false } = {}) {
       statut: bdc.statut, phase: bdc.phase, phase_label: s.phase_label, phase_index: PHASE_INDEX[bdc.phase], jours_dans_phase: s.jours_dans_phase,
       prochaine_action: s.prochaine_action ? s.prochaine_action.label : null, prochaine_action_code: s.prochaine_action ? s.prochaine_action.code : null,
       bloquants: s.bloquants, severite: sev, progression: s.progression,
-      montant_total: bdc.montant_total, devise: bdc.devise, eta: s.dates.eta, complement_echeance: s.dates.complement_echeance,
+      montant_total: bdc.montant_total, devise: bdc.devise, eta: s.dates.eta, complement_echeance: s.dates.complement_echeance, fin_production: s.dates.fin_production,
       nb_documents: s.documents.length, prix_alertes: s.prix.nb_alertes, has_notes: !!(bdc.notes && bdc.notes.trim()),
       transport_role: s.transport.role, transport_leader: s.transport.leader ? s.transport.leader.reference : null, transport_suiveuses: s.transport.suiveuses.length,
     });
@@ -440,6 +450,7 @@ function cockpitBlock() {
   const prochaines = [];
   for (const r of rows) {
     if (r.complement_echeance && !r.bloquants.some(b => b.code === 'complement')) prochaines.push({ date: r.complement_echeance, label: `Complément ${r.reference || r.numero}` });
+    if (r.fin_production && r.phase === 'production_en_cours' && !r.bloquants.some(b => b.code === 'fin_production')) prochaines.push({ date: r.fin_production, label: `Fin de production ${r.reference || r.numero} (${r.fournisseur_nom || '?'})` });
     if (r.eta && (r.phase === 'transit' || r.phase === 'devis_transit')) prochaines.push({ date: r.eta, label: `ETA ${r.reference || r.numero} (${r.fournisseur_nom || '?'})` });
   }
   prochaines.sort((a, b) => a.date.localeCompare(b.date));

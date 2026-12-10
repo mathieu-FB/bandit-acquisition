@@ -319,8 +319,8 @@ tr.tot .consol-bar { background: rgba(255,255,255,.5); border-color: rgba(28,28,
 .ck-cmd tr.sev1 td:first-child { box-shadow: inset 4px 0 0 var(--amber); padding-left: 8px; }
 .ck-cmd-phase { display: inline-block; font: 800 10px/1 var(--display); text-transform: uppercase; letter-spacing: .1em; padding: 4px 6px; background: var(--jaune); color: var(--charbon); }
 .ck-cmd-phase.p0 { background: var(--paper); border: 1px solid var(--ck-border); }
-.ck-cmd-phase.p4 { background: var(--info-bg); color: var(--info); }
-.ck-cmd-phase.p5 { background: var(--green-bg); color: var(--green); }
+.ck-cmd-phase.p5 { background: var(--info-bg); color: var(--info); }   /* en transit */
+.ck-cmd-phase.p6 { background: var(--green-bg); color: var(--green); } /* réception */
 .ck-cmd-chip { display: inline-block; font: 700 11px/1.2 var(--body); padding: 3px 6px; margin: 1px 4px 1px 0; border: 1px solid; }
 .ck-cmd-chip.crit { background: var(--red-bg); color: var(--red); border-color: var(--red); }
 .ck-cmd-chip.warn { background: var(--amber-bg); color: var(--amber); border-color: var(--amber); }
