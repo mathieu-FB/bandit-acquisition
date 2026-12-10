@@ -14,7 +14,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const { rateLimit } = require('express-rate-limit');
-const { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } = require('@modelcontextprotocol/sdk/server/auth/router.js');
+const { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl, createOAuthMetadata } = require('@modelcontextprotocol/sdk/server/auth/router.js');
 const { requireBearerAuth } = require('@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js');
 const { InvalidGrantError, InvalidTokenError, InvalidRequestError } = require('@modelcontextprotocol/sdk/server/auth/errors.js');
 
@@ -178,13 +178,25 @@ function install(app, { db, publicUrl, resourcePath = '/mcp', adminPassword, aut
   };
 
   // ---------- montage ----------
-  app.use(mcpAuthRouter({
+  const routerOpts = {
     provider,
     issuerUrl,
     resourceServerUrl: resourceUrl,
     resourceName: 'Bandit Acquisition Dashboard',
     scopesSupported: ['dashboard'],
-  }));
+  };
+  app.use(mcpAuthRouter(routerOpts));
+
+  // Alias de découverte : le SDK ne sert que /.well-known/oauth-authorization-server
+  // (racine) et /.well-known/oauth-protected-resource/mcp. Certains clients
+  // (dont claude.ai) essaient d'abord la forme path-aware RFC 8414 ou OIDC.
+  const asMetadata = createOAuthMetadata(routerOpts);
+  const prMetadata = { resource: resourceUrl.href, authorization_servers: [issuerUrl.href], scopes_supported: ['dashboard'], resource_name: routerOpts.resourceName };
+  const serveJson = (obj) => (req, res) => { res.set('Access-Control-Allow-Origin', '*'); res.json(obj); };
+  app.get(`/.well-known/oauth-authorization-server${resourceUrl.pathname}`, serveJson(asMetadata));
+  app.get('/.well-known/openid-configuration', serveJson(asMetadata));
+  app.get(`/.well-known/openid-configuration${resourceUrl.pathname}`, serveJson(asMetadata));
+  app.get('/.well-known/oauth-protected-resource', serveJson(prMetadata));
 
   const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, limit: 5, standardHeaders: true, legacyHeaders: false,
