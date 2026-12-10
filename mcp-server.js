@@ -389,8 +389,27 @@ function register(app, { port, apiKey, db }) {
     res.on('finish', () => console.log(`[MCP] ${req.method} /mcp via=${via} rpc=${rpc} accept="${req.headers.accept || ''}" ct="${req.headers['content-type'] || ''}" session=${req.headers['mcp-session-id'] || '-'} → ${res.statusCode} (${Date.now() - t0}ms)`));
   }
 
+  // Le schéma JSON-RPC du SDK est strict : un champ de premier niveau inconnu
+  // (ex. ajouté par un client comme claude.ai) → 400 "Invalid JSON-RPC message".
+  // On ne garde que les champs du standard et on journalise ce qu'on retire.
+  const RPC_KEYS = new Set(['jsonrpc', 'id', 'method', 'params', 'result', 'error']);
+  function sanitizeRpc(body) {
+    const one = (m) => {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) return m;
+      const extra = Object.keys(m).filter(k => !RPC_KEYS.has(k));
+      if (!extra.length && m.jsonrpc === '2.0') return m;
+      if (extra.length) console.warn(`[MCP] champs JSON-RPC inconnus retirés (${m.method || 'réponse'}): ${extra.join(', ')}`);
+      const out = {};
+      for (const k of RPC_KEYS) if (k in m) out[k] = m[k];
+      if (out.jsonrpc !== '2.0') { console.warn(`[MCP] jsonrpc="${m.jsonrpc}" forcé à "2.0"`); out.jsonrpc = '2.0'; }
+      return out;
+    };
+    return Array.isArray(body) ? body.map(one) : one(body);
+  }
+
   app.post('/mcp', async (req, res) => {
     traceRequest(req, res);
+    if (req.body && typeof req.body === 'object') req.body = sanitizeRpc(req.body);
     // Le SDK exige Accept: application/json ET text/event-stream (406 sinon) ;
     // on complète un Accept incomplet plutôt que de refuser le client.
     const accept = String(req.headers.accept || '');
