@@ -455,6 +455,15 @@ function register(app, { port, apiKey, db }) {
       async ({ dry_run = true }) => { const r = await post('/api/stock/b2b-drafts/sync', undefined, { dry: dry_run ? '1' : undefined }); return okw(r, r.ok ? `drafts B2B ${dry_run ? '(dry-run) ' : ''}+${r.created} ~${r.updated} livrées ${r.livrees} annulées ${r.annulees}` : r.reason); },
       { write: true });
 
+    tool('stock_bdc_purge', 'Supprime DÉFINITIVEMENT toutes les commandes fournisseurs sauf celles listées dans keep (références ou numéros) : lignes, tâches, documents, contacts, journal, mails. Sans confirm:true → aperçu seulement (liste des commandes gardées / supprimées). Les dossiers Drive ne sont pas touchés.',
+      { keep: z.array(z.string()).min(1), confirm: z.boolean().optional() },
+      async ({ keep, confirm }) => {
+        const apercu = await get('/api/stock/bdc-purge', { keep: keep.join(',') });
+        if (!confirm) return { ...apercu, note: `Aperçu : ${apercu.nb} commande(s) seraient supprimée(s). Demande confirmation à l'utilisateur puis rappelle avec confirm:true.` };
+        return okw(await post('/api/stock/bdc-purge', { keep, confirm: true }), `purge : ${apercu.nb} commande(s) supprimée(s), gardées ${keep.join(', ')}`);
+      },
+      { write: true });
+
     tool('drive_status', 'État de la connexion Google Drive (synchro des dossiers de commande) : configuré, connecté, compte, dossier racine, dernière erreur.', {},
       () => get('/api/drive/status'));
 

@@ -603,6 +603,35 @@ function archiver(id, { force = false } = {}) {
   return getSuivi(id);
 }
 
+// ---------- Purge (suppression définitive) ----------
+// Supprime une commande et tout son dossier : lignes, tâches, documents (+ fichiers), contacts, journal, mails.
+// Les suiveuses d'une porteuse supprimée sont dégroupées. Le dossier Drive n'est pas touché.
+function supprimerBdc(id) {
+  const bdc = st.bdc.get(id);
+  if (!bdc) throw new Error(`BDC #${id} introuvable`);
+  db.transaction(() => {
+    for (const f of followersOf(id)) updateBdc(f.id, { transport_bdc_id: null });
+    for (const t of ['stock_bdc_mails', 'stock_bdc_journal', 'stock_bdc_contacts', 'stock_bdc_documents', 'stock_bdc_taches', 'stock_bdc_lignes']) db.prepare(`DELETE FROM ${t} WHERE bdc_id = ?`).run(id);
+    db.prepare(`DELETE FROM stock_bdc WHERE id = ?`).run(id);
+  })();
+  fs.rmSync(path.join(docsDir, String(id)), { recursive: true, force: true });
+  return { id, reference: refOf(bdc) };
+}
+// Purge de toutes les commandes sauf celles à garder (références ou numéros). dryRun (défaut) → aperçu seulement.
+function purger({ keep = [], dryRun = true } = {}) {
+  const keepSet = new Set([].concat(keep).map(k => String(k).trim().toUpperCase()).filter(Boolean));
+  const match = (b, k) => String(b.reference || '').toUpperCase() === k || String(b.numero || '').toUpperCase() === k;
+  const all = db.prepare(`SELECT id, reference, numero, statut, phase, fournisseur_id, montant_total, date_creation FROM stock_bdc ORDER BY id`).all();
+  const gardees = all.filter(b => [...keepSet].some(k => match(b, k)));
+  const manquantes = [...keepSet].filter(k => !all.some(b => match(b, k)));
+  if (manquantes.length) throw new Error(`référence(s) à garder introuvable(s) : ${manquantes.join(', ')}`);
+  const cibles = all.filter(b => !gardees.includes(b));
+  const view = (b) => ({ id: b.id, reference: b.reference || b.numero, statut: b.statut, phase: b.phase, fournisseur: (stockDb.getFournisseurById(b.fournisseur_id) || {}).nom || null, montant: b.montant_total, documents: st.docs.all(b.id).length, creee: toDay(b.date_creation) });
+  const out = { dryRun, nb: cibles.length, gardees: gardees.map(view), supprimees: cibles.map(view) };
+  if (!dryRun) for (const b of cibles) supprimerBdc(b.id);
+  return out;
+}
+
 // ---------- Génération du modèle packing list + invoice (XLSX) ----------
 // Une expédition = un classeur : toutes les commandes du groupe (porteuse + suiveuses),
 // une facture par fournisseur. Stocké comme document « modele_pl_invoice » (coche la tâche, part sur Drive).
@@ -694,7 +723,7 @@ module.exports = {
   init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS, TYPES,
   getSuivi, listSuivi, cockpitBlock, verifierPrix,
   setTache, addDocument, getDocumentFile, deleteDocument, setInfos, setContacts, valider, archiver,
-  grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks,
+  grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks, supprimerBdc, purger,
   fournisseurCode, genererReference,
   journalExt: journal, // utilisé par ./mails
 };
