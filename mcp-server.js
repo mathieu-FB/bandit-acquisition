@@ -379,7 +379,22 @@ function register(app, { port, apiKey, db }) {
   }
 
   // ---------- transport (stateless : un serveur + un transport par requête) ----------
+  // Trace par requête (une ligne) : indispensable pour diagnostiquer un client
+  // distant (claude.ai) dont on ne voit pas les requêtes.
+  function traceRequest(req, res) {
+    const via = req.authVia || (req.viaApiKey ? 'apikey' : 'none');
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const rpc = Array.isArray(body) ? body.map(b => b.method).join('+') : (body.method || '-');
+    const t0 = Date.now();
+    res.on('finish', () => console.log(`[MCP] ${req.method} /mcp via=${via} rpc=${rpc} accept="${req.headers.accept || ''}" ct="${req.headers['content-type'] || ''}" session=${req.headers['mcp-session-id'] || '-'} → ${res.statusCode} (${Date.now() - t0}ms)`));
+  }
+
   app.post('/mcp', async (req, res) => {
+    traceRequest(req, res);
+    // Le SDK exige Accept: application/json ET text/event-stream (406 sinon) ;
+    // on complète un Accept incomplet plutôt que de refuser le client.
+    const accept = String(req.headers.accept || '');
+    if (!accept.includes('application/json') || !accept.includes('text/event-stream')) req.headers.accept = 'application/json, text/event-stream';
     const server = buildServer(req.authVia || (req.viaApiKey ? 'apikey' : 'unknown'));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
@@ -391,7 +406,7 @@ function register(app, { port, apiKey, db }) {
       if (!res.headersSent) res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null });
     }
   });
-  const notAllowed = (req, res) => res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless MCP)' }, id: null });
+  const notAllowed = (req, res) => { traceRequest(req, res); res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless MCP)' }, id: null }); };
   app.get('/mcp', notAllowed);
   app.delete('/mcp', notAllowed);
 
