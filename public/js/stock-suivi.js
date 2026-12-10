@@ -60,6 +60,7 @@
   }
   function renderList() {
     const box = $('suiviList');
+    box.classList.remove('loading'); // la classe .loading centre et grise tout le contenu
     const q = ($('suiviSearch').value || '').trim().toLowerCase();
     const items = q ? listCache.filter(i => [i.reference, i.numero, i.nom, i.fournisseur_nom].some(v => (v || '').toLowerCase().includes(q))) : listCache;
     const enCours = listCache.filter(i => i.phase !== 'archive');
@@ -97,6 +98,18 @@
   }
   function refresh(s) { current = s; renderDetail(); }
 
+  // Stepper en flèche : chevrons SVG — atteint = charbon, en cours = jaune, à venir = pointillé.
+  const PHASE_SHORT = { validation: 'Validation', acompte: 'Acompte payé', production: 'Production', devis_transit: 'Devis transit.', transit: 'En transit', reception: 'Réception', archive: 'Archivée' };
+  function stepperSvg(phases, jours) {
+    const n = phases.length, W = 1000, H = 44, k = 11, w = W / n;
+    const chev = (i) => { const x = i * w, l = i === 0 ? x : x + k, r = x + w - k; return `M${x},1 L${r},1 L${x + w},${H / 2} L${r},${H - 1} L${x},${H - 1} L${l},${H / 2} Z`; };
+    return `<svg class="sv-stepper" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="list" aria-label="Phases">${phases.map((p, i) => {
+      const x = i * w + (i === 0 ? 10 : 20);
+      const label = PHASE_SHORT[p.code] || p.label;
+      return `<g class="step ${p.etat}" role="listitem"><title>${esc(p.label)}</title><path d="${chev(i)}"/><text x="${x}" y="${H / 2 + 4.5}"><tspan class="num">${i + 1}</tspan><tspan dx="6">${esc(label)}</tspan>${p.etat === 'current' && jours != null ? `<tspan class="days" dx="6">${jours} j</tspan>` : ''}</text></g>`;
+    }).join('')}</svg>`;
+  }
+
   function docChip(d) {
     return `<span class="sv-file"><a href="/api/stock/bdc/${current.bdc.id}/documents/${d.id}" target="_blank" rel="noopener" title="${esc(d.nom)} · ${dateTime(d.uploaded_at)}">${esc(d.nom)}</a><button class="sv-x" data-act="deldoc" data-id="${d.id}" title="Supprimer">×</button></span>`;
   }
@@ -133,22 +146,36 @@
       : `<button class="btn btn-primary" data-act="tache" data-code="${act.code}" data-statut="done">Marquer fait</button>`;
     const datesCles = [['Validée', s.dates.validation], ['Acompte payé', dateInput(b.acompte_date)], ['Devis demandé', s.dates.demande_devis], ['Complément dû', s.dates.complement_echeance], ['Complément payé', dateInput(b.complement_date)], ['Départ (ETD)', s.dates.etd], ['ETA', s.dates.eta], ['Réception', s.dates.reception], ['Archivée', s.dates.archive]].filter(x => x[1]);
 
-    $('suiviDetail').innerHTML = `
+    const nbDocs = s.doc_types.filter(d => d.nb).length;
+    const etaDj = s.dates.eta ? Math.round((new Date(s.dates.eta + 'T12:00:00') - new Date()) / 86400000) : null;
+    const box0 = $('suiviDetail');
+    box0.classList.remove('loading'); // la classe .loading centre et grise tout le contenu
+    box0.innerHTML = `
       <input type="file" id="svFile" class="sv-hidden-file" aria-hidden="true">
-      <div class="sv-head card">
-        <div class="sv-head-main">
-          <div class="ui-kicker">Commande fournisseur${b.nom ? ' · ' + esc(b.nom) : ''}</div>
-          <h2 class="sv-title">${esc(b.fournisseur_nom || '?')} <mark class="hl">${esc(ref)}</mark></h2>
-          <div class="sv-meta">${b.reference ? `<span>${esc(b.numero)}</span>` : ''}<span><b>${money(b.montant_total, b.devise)}</b></span><span>créée le ${dateFr(dateInput(b.date_creation))}</span>${s.dates.eta ? `<span>ETA <b>${dateFr(s.dates.eta)}</b></span>` : ''}${b.drive_url ? `<a href="${esc(b.drive_url)}" target="_blank" rel="noopener">Dossier Drive ↗</a>` : ''}</div>
+      <header class="sv-head card">
+        <div class="sv-head-top">
+          <div class="sv-head-main">
+            <div class="ui-kicker">Commande fournisseur${b.nom ? ' · ' + esc(b.nom) : ''}${b.reference ? ' · ' + esc(b.numero) : ''}</div>
+            <h2 class="sv-title"><mark class="hl">${esc(ref)}</mark> <span class="sv-title-four">${esc(b.fournisseur_nom || '?')}</span></h2>
+          </div>
+          <div class="sv-head-actions">
+            <a class="btn btn-ghost btn-sm" href="#suivi">← Liste</a>
+            ${b.drive_url ? `<a class="btn btn-ghost btn-sm" href="${esc(b.drive_url)}" target="_blank" rel="noopener">Drive ↗</a>` : ''}
+            ${b.statut !== 'brouillon' ? `<button class="btn btn-ghost btn-sm" data-act="excel">Excel</button>` : ''}
+            ${['transit', 'reception'].includes(s.phase) ? `<button class="btn btn-ghost btn-sm" data-act="aide" data-aide="receptionner">Réceptionner</button>` : ''}
+            ${s.phase === 'reception' && act && act.code !== 'archiver' ? `<button class="btn btn-ghost btn-sm" data-act="archiver">Archiver</button>` : ''}
+          </div>
         </div>
-        <div class="sv-head-actions">
-          <a class="btn btn-ghost btn-sm" href="#suivi">← Liste</a>
-          ${b.statut !== 'brouillon' ? `<button class="btn btn-ghost btn-sm" data-act="excel">Excel</button>` : ''}
-          ${['transit', 'reception'].includes(s.phase) ? `<button class="btn btn-ghost btn-sm" data-act="aide" data-aide="receptionner">Réceptionner</button>` : ''}
-          ${s.phase === 'reception' && act && act.code !== 'archiver' ? `<button class="btn btn-ghost btn-sm" data-act="archiver">Archiver</button>` : ''}
+        <div class="sv-facts">
+          <div class="sv-fact"><b>${money(b.montant_total, b.devise)}</b><span>Montant</span></div>
+          <div class="sv-fact"><b>${esc(s.phase_label)}</b><span>Phase${s.jours_dans_phase != null ? ` · depuis ${s.jours_dans_phase} j` : ''}</span></div>
+          <div class="sv-fact ${etaDj != null && etaDj < 0 && !s.dates.reception ? 'bad' : ''}"><b>${s.dates.eta ? dateFr(s.dates.eta) : '—'}</b><span>ETA${etaDj != null ? (etaDj < 0 ? ` · dépassée de ${-etaDj} j` : etaDj === 0 ? " · aujourd'hui" : ` · dans ${etaDj} j`) : ''}</span></div>
+          <div class="sv-fact"><b>${nbDocs}<small>/${s.doc_types.length}</small></b><span>Documents</span></div>
+          <div class="sv-fact"><b>${s.progression.pct}<small>%</small></b><span>${s.progression.done}/${s.progression.total} tâches</span></div>
+          <div class="sv-fact"><b>${dateFr(dateInput(b.date_creation))}</b><span>Créée${s.dates.validation ? ` · validée ${dateFr(s.dates.validation)}` : ''}</span></div>
         </div>
-        <ol class="sv-stepper">${s.phases.map((p, i) => `<li class="${p.etat}"><i>${i + 1}</i><span>${esc(p.label)}</span>${p.etat === 'current' && s.jours_dans_phase != null ? `<small>${s.jours_dans_phase} j</small>` : ''}</li>`).join('')}</ol>
-      </div>
+        ${stepperSvg(s.phases, s.jours_dans_phase)}
+      </header>
 
       <div class="sv-main">
         <div class="card sv-progress-card">
