@@ -175,6 +175,22 @@
     const al = d.alerts || [];
     $('ckAlerts').innerHTML = al.length ? al.map(a => `<li class="ck-alert ${esc(a.level)}"><div><b>${esc(a.title)}</b><small>${esc(a.detail || '')}</small></div>${a.href ? `<a href="${esc(a.href)}">${esc(a.action || 'Voir')}</a>` : ''}</li>`).join('') : '<li class="ck-alerts-empty">Rien à signaler. Tout roule.</li>';
     $('ckAlertCount').textContent = al.length ? `${al.length}` : '0';
+    // commandes fournisseurs (suivi BDC)
+    const cmd = (d.commandes && d.commandes.items) || [];
+    const cmdBox = $('ckCommandes');
+    if (cmdBox) {
+      const dateFr = (s) => s ? new Date(s + 'T12:00:00').toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }) : '—';
+      $('ckCmdCount').textContent = String(cmd.length);
+      $('ckCmdCount').className = 'ck-badge ' + (cmd.some(c => c.severite === 2) ? 'off-track' : cmd.some(c => c.severite === 1) ? 'warn' : '');
+      cmdBox.innerHTML = cmd.length ? `<table class="ck-cmd"><thead><tr><th>Commande</th><th>Phase</th><th>Prochaine action</th><th>Bloquant</th><th>ETA</th></tr></thead><tbody>${cmd.map(c => `<tr class="sev${c.severite}">
+        <td><a href="/stock.html#bdc/${c.id}"><b>${esc(c.reference || c.numero)}</b></a><small>${esc(c.fournisseur_nom || '')}${c.montant_total ? ' · ' + eurK(c.montant_total) : ''}</small></td>
+        <td><span class="ck-cmd-phase p${c.phase_index}">${esc(c.phase_label)}</span><small>${c.jours_dans_phase != null ? c.jours_dans_phase + ' j' : ''}</small></td>
+        <td>${esc(c.prochaine_action || '—')}</td>
+        <td>${c.bloquants.length ? c.bloquants.map(b => `<span class="ck-cmd-chip ${esc(b.level)}">${esc(b.message)}</span>`).join('') : '<span class="muted">—</span>'}</td>
+        <td>${dateFr(c.eta)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted" style="margin:0">Aucune commande fournisseur en cours.</p>';
+      const dates = (d.commandes && d.commandes.prochaines_dates) || [];
+      $('ckCmdDates').innerHTML = dates.length ? dates.map(x => { const dj = Math.round((new Date(x.date + 'T12:00:00') - new Date()) / 86400000); return `<li><time>${dateFr(x.date)}</time><span>${esc(x.label)}</span><small class="${dj < 0 ? 'late' : dj <= 7 ? 'soon' : ''}">${dj < 0 ? 'il y a ' + (-dj) + ' j' : dj === 0 ? "aujourd'hui" : 'dans ' + dj + ' j'}</small></li>`; }).join('') : '<li class="muted">Aucune échéance à venir.</li>';
+    }
     // bande de chaleur 30 jours
     const max = Math.max(1, ...last.map(x => x.ca));
     $('ckHeat').innerHTML = last.map(x => { const r = dayTarget ? x.ca / dayTarget : x.ca / max; const l = r >= 1.5 ? 5 : r >= 1.15 ? 4 : r >= 0.9 ? 3 : r >= 0.6 ? 2 : r > 0 ? 1 : 0; return `<i data-l="${l}" data-tip="${new Date(x.day + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' })} · ${eur(x.ca)} · contribution ${pct(x.ca ? x.contribution / x.ca * 100 : 0, 0)}"></i>`; }).join('');

@@ -7,6 +7,7 @@
   <link rel="icon" href="/img/bandit-logo-noir.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/bandit-ui.css">
   <link rel="stylesheet" href="/css/stock.css">
+  <link rel="stylesheet" href="/css/stock-suivi.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 </head>
@@ -131,7 +132,8 @@
     </section>
     <section id="tab-bdc" hidden>
       <nav class="subtab-nav">
-        <button class="subtab-btn active" data-subtab="nouveau">Nouvelle commande</button>
+        <button class="subtab-btn active" data-subtab="suivi">Suivi commandes</button>
+        <button class="subtab-btn" data-subtab="nouveau">Nouvelle commande</button>
         <button class="subtab-btn" data-subtab="en-cours">BDC en cours</button>
         <button class="subtab-btn" data-subtab="historique">Historique BDC</button>
         <button class="subtab-btn" data-subtab="distributeurs">Commandes distributeurs</button>
@@ -139,7 +141,22 @@
       </nav>
 
       <!-- Nouvelle commande -->
-      <section id="subtab-nouveau">
+      <section id="subtab-suivi">
+        <div class="sv-toolbar">
+          <input type="search" id="suiviSearch" placeholder="Rechercher référence, fournisseur…">
+          <label class="check"><input type="checkbox" id="suiviArchived"> Archivées</label>
+          <button class="btn btn-ghost btn-sm" id="suiviReload">Actualiser</button>
+          <span class="sv-sub">Triées par urgence : points bloquants, puis ancienneté dans la phase.</span>
+        </div>
+        <div class="kpi-row" id="suiviKpis"></div>
+        <div id="suiviList" class="loading">Chargement…</div>
+      </section>
+
+      <section id="subtab-suivi-detail" hidden>
+        <div id="suiviDetail" class="loading">Chargement…</div>
+      </section>
+
+      <section id="subtab-nouveau" hidden>
         <div class="group">
           <div class="group-header">
             <div>
@@ -1011,10 +1028,12 @@
         document.querySelectorAll('#tab-bdc .subtab-btn').forEach(x => x.classList.remove('active'));
         b.classList.add('active');
         const sub = b.dataset.subtab;
-        ['nouveau', 'en-cours', 'historique', 'distributeurs', 'assignations'].forEach(t => {
+        ['suivi', 'suivi-detail', 'nouveau', 'en-cours', 'historique', 'distributeurs', 'assignations'].forEach(t => {
           const el = document.getElementById(`subtab-${t}`);
           if (el) el.hidden = (t !== sub);
         });
+        if (location.hash.startsWith('#bdc/') || location.hash === '#suivi') history.replaceState(null, '', location.pathname);
+        if (sub === 'suivi' && window.StockSuivi) StockSuivi.loadList();
         if (sub === 'en-cours') loadBdcEnCours();
         if (sub === 'historique') loadBdcHistorique();
         if (sub === 'nouveau') loadFournisseurs();
@@ -1736,8 +1755,8 @@
       renderBdcTable('bdcHistoContent', data.items || [], 'bdcHistoSearchInput', false);
     }
 
-    const STATUT_LABELS = { brouillon: 'Brouillon', envoye: 'Envoyé', confirme: 'Confirmé', expedie: 'Expédié', receptionne: 'Réceptionné', annule: 'Annulé' };
-    const STATUT_CLS = { brouillon: 'dm', envoye: 'acmd', confirme: 'acmd', expedie: 'critique', receptionne: 'ok', annule: 'dm' };
+    const STATUT_LABELS = { brouillon: 'Brouillon', envoye: 'Envoyé', confirme: 'Confirmé', expedie: 'Expédié', receptionne: 'Réceptionné', archive: 'Archivée', annule: 'Annulé' };
+    const STATUT_CLS = { brouillon: 'dm', envoye: 'acmd', confirme: 'acmd', expedie: 'critique', receptionne: 'ok', archive: 'dm', annule: 'dm' };
 
     function renderBdcTable(containerId, items, searchId, showActions) {
       const container = document.getElementById(containerId);
@@ -1766,6 +1785,7 @@
           <td style="text-align:right;font-variant-numeric:tabular-nums;">${b.total_qte_commandee}${b.total_qte_recue > 0 ? ` <span style="color:var(--muted);font-size:11px;">(${b.total_qte_recue} reçus)</span>` : ''}</td>
           <td style="text-align:right;font-variant-numeric:tabular-nums;">${fmtEur(b.montant_total)}${b.devise !== 'EUR' ? ` <span style="color:var(--muted);font-size:11px;">${b.devise}</span>` : ''}</td>
           <td>
+            <a class="action-btn" href="#bdc/${b.id}">Suivi</a>
             <button class="action-btn" onclick="openBdcDetail(${b.id})">Voir</button>
             ${showActions && ['envoye','confirme','expedie'].includes(b.statut) ? `<button class="action-btn" style="background:var(--ok-bg);color:var(--ok);border-color:var(--ok);" onclick="openReceptionModal(${b.id})">Réceptionner</button>` : ''}
             ${['envoye','confirme','expedie'].includes(b.statut) ? `<button class="action-btn" onclick="downloadBdcXlsx(${b.id})">Excel</button>` : ''}
@@ -1996,6 +2016,7 @@
       if (res.ok) {
         document.getElementById('modal').classList.remove('active');
         loadBdcEnCours();
+        document.dispatchEvent(new CustomEvent('bdc:reception', { detail: { id } }));
       } else {
         const d = await res.json();
         alert(`Erreur: ${d.error}`);
@@ -3128,5 +3149,6 @@
     }
   </script>
   <script src="/js/bandit-ui.js"></script>
+  <script src="/js/stock-suivi.js"></script>
 </body>
 </html>
