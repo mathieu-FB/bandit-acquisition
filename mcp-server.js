@@ -26,15 +26,18 @@ function register(app, { port, apiKey, db }) {
     tool TEXT NOT NULL,
     args TEXT NOT NULL,
     ok INTEGER NOT NULL,
-    summary TEXT
+    summary TEXT,
+    via TEXT
   )`);
+  // Table créée sans `via` par une version antérieure → migration idempotente.
+  try { db.exec(`ALTER TABLE mcp_audit ADD COLUMN via TEXT`); } catch { /* colonne déjà présente */ }
   db.exec(`DELETE FROM mcp_audit WHERE id NOT IN (SELECT id FROM mcp_audit ORDER BY id DESC LIMIT 2000)`);
   const stAudit = {
-    insert: db.prepare(`INSERT INTO mcp_audit(ts, tool, args, ok, summary) VALUES (?, ?, ?, ?, ?)`),
-    list: db.prepare(`SELECT id, ts, tool, args, ok, summary FROM mcp_audit ORDER BY id DESC LIMIT ?`),
+    insert: db.prepare(`INSERT INTO mcp_audit(ts, tool, args, ok, summary, via) VALUES (?, ?, ?, ?, ?, ?)`),
+    list: db.prepare(`SELECT id, ts, tool, args, ok, summary, via FROM mcp_audit ORDER BY id DESC LIMIT ?`),
   };
-  function audit(tool, args, ok, summary) {
-    try { stAudit.insert.run(Date.now(), tool, JSON.stringify(args || {}), ok ? 1 : 0, summary || null); } catch (e) { console.error('[MCP] audit:', e.message); }
+  function audit(tool, args, ok, summary, via) {
+    try { stAudit.insert.run(Date.now(), tool, JSON.stringify(args || {}), ok ? 1 : 0, summary || null, via || null); } catch (e) { console.error('[MCP] audit:', e.message); }
   }
 
   // ---------- loopback ----------
@@ -78,7 +81,7 @@ function register(app, { port, apiKey, db }) {
     : fail('Action irréversible : demande confirmation à l\'utilisateur puis rappelle ce tool avec confirm:true.');
   const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
-  function buildServer() {
+  function buildServer(via) {
     const server = new McpServer(
       { name: 'bandit-acquisition', version: '1.0.0' },
       { instructions: [
@@ -94,11 +97,11 @@ function register(app, { port, apiKey, db }) {
       server.registerTool(name, { description, inputSchema: shape }, async (args) => {
         try {
           const r = await handler(args || {});
-          if (write) audit(name, args, !r.isError, r.summary || null);
+          if (write) audit(name, args, !r.isError, r.summary || null, via);
           if (r && r.content) { delete r.summary; return r; }
           return ok(r);
         } catch (e) {
-          if (write) audit(name, args, false, e.message);
+          if (write) audit(name, args, false, e.message, via);
           return fail(`Erreur ${name} : ${e.message}`);
         }
       });
@@ -377,7 +380,7 @@ function register(app, { port, apiKey, db }) {
 
   // ---------- transport (stateless : un serveur + un transport par requête) ----------
   app.post('/mcp', async (req, res) => {
-    const server = buildServer();
+    const server = buildServer(req.authVia || (req.viaApiKey ? 'apikey' : 'unknown'));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
     try {
