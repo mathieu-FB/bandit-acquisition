@@ -29,6 +29,8 @@ const PORT = process.env.PORT || 3001;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 cache.init({ dataDir: DATA_DIR });
 stockDb.init();
+const stockSuivi = require('./stock/suivi');
+stockSuivi.init({ docsDir: path.join(DATA_DIR, 'bdc-docs') });
 margin.init();
 subscribers.init();
 
@@ -6552,6 +6554,61 @@ app.post('/api/stock/referentiel/assign-fournisseur', express.json(), (req, res)
 });
 
 // Référentiel — détail d'un SKU (avec stock, prévisions récentes, en-cours)
+// ============================================================
+// SUIVI DE COMMANDE FOURNISSEUR — phases, checklist, documents, journal
+// ============================================================
+const suiviUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
+const suiviErr = (res, err) => res.status(/introuvable|inconnu/.test(err.message) ? 404 : 400).json({ error: err.message });
+
+app.get('/api/stock/bdc/suivi', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json({ items: stockSuivi.listSuivi({ includeArchived: req.query.archived === '1' }), phases: stockSuivi.PHASES.map(p => ({ code: p.code, label: p.label })) }); }
+  catch (err) { res.status(500).json({ error: err.message }); }
+});
+app.get('/api/stock/bdc/:id/suivi', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.getSuivi(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
+});
+app.post('/api/stock/bdc/:id/valider', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.valider(Number(req.params.id), { force: !!(req.body && req.body.force) })); } catch (err) { suiviErr(res, err); }
+});
+app.post('/api/stock/bdc/:id/archiver', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.archiver(Number(req.params.id), { force: !!(req.body && req.body.force) })); } catch (err) { suiviErr(res, err); }
+});
+app.post('/api/stock/bdc/:id/taches/:code', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const b = req.body || {};
+  try { res.json(stockSuivi.setTache(Number(req.params.id), req.params.code, b.statut || 'done', b.note)); } catch (err) { suiviErr(res, err); }
+});
+app.put('/api/stock/bdc/:id/infos', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.setInfos(Number(req.params.id), req.body || {})); } catch (err) { suiviErr(res, err); }
+});
+app.put('/api/stock/bdc/:id/contacts', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.setContacts(Number(req.params.id), (req.body && req.body.contacts) || [])); } catch (err) { suiviErr(res, err); }
+});
+app.post('/api/stock/bdc/:id/documents', suiviUpload.single('file'), (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  if (!req.file) return res.status(400).json({ error: 'fichier manquant (champ "file")' });
+  try { res.json(stockSuivi.addDocument(Number(req.params.id), { type: req.body.type, nom: req.file.originalname, mime: req.file.mimetype, buffer: req.file.buffer })); }
+  catch (err) { suiviErr(res, err); }
+});
+app.get('/api/stock/bdc/:id/documents/:docId', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const d = stockSuivi.getDocumentFile(Number(req.params.id), Number(req.params.docId));
+  if (!d) return res.status(404).json({ error: 'document introuvable' });
+  if (d.mime) res.type(d.mime);
+  res.setHeader('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="${encodeURIComponent(d.nom)}"`);
+  res.sendFile(d.abspath);
+});
+app.delete('/api/stock/bdc/:id/documents/:docId', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(stockSuivi.deleteDocument(Number(req.params.id), Number(req.params.docId))); } catch (err) { suiviErr(res, err); }
+});
+
 // Overrides d'un SKU (fournisseur par défaut, MOQ, colisage, lead time, couverture, actif).
 // Clé absente = inchangée ; clé à null = effacée (sémantique de updateReferentielOverrides).
 app.put('/api/stock/referentiel/:sku/overrides', (req, res) => {

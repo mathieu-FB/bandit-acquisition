@@ -361,6 +361,42 @@ function register(app, { port, apiKey, db }) {
       async ({ send }) => { const r = await post('/api/stock/notifications/daily', undefined, { send: send ? '1' : undefined }); return okw(strip(r, ['html']), send ? 'email alertes envoyé' : 'dry-run alertes'); },
       { write: true });
 
+    // ==================== STOCK — SUIVI DE COMMANDE FOURNISSEUR ====================
+    tool('stock_bdc_suivi_list', 'Suivi des commandes fournisseurs : phase, prochaine action, jours dans la phase, points bloquants, ETA, progression. Triées par urgence. include_archived:true pour les archivées.',
+      { include_archived: z.boolean().optional() },
+      ({ include_archived }) => get('/api/stock/bdc/suivi', { archived: include_archived ? '1' : undefined }));
+
+    tool('stock_bdc_suivi_get', 'Dossier complet d\'une commande : 7 phases et leurs tâches (todo/done/na), documents, contacts, journal, prochaine action, bloquants, vérification des prix vs référentiel.',
+      { id: z.number().int(), verbose: z.boolean().optional() },
+      async ({ id, verbose }) => { const d = await get(`/api/stock/bdc/${id}/suivi`); return verbose ? d : { ...d, journal: d.journal.slice(0, 10) }; });
+
+    tool('stock_bdc_valider', 'Valide une commande (acompte payé) : génère la référence CODE-AAMM-NN et passe en phase Acompte. Exige la tâche prix_verifies cochée (ou force:true).',
+      { id: z.number().int(), force: z.boolean().optional() },
+      async ({ id, force }) => { const r = await post(`/api/stock/bdc/${id}/valider`, { force: !!force }); return okw({ reference: r.bdc.reference, phase: r.phase, prochaine_action: r.prochaine_action }, `BDC #${id} validé → ${r.bdc.reference}`); },
+      { write: true });
+
+    tool('stock_bdc_tache_set', 'Coche (done), décoche (todo) ou marque non applicable (na) une tâche du suivi. Codes : prix_verifies, proforma, avis_acompte, cmd_distributeur, packing_list, modele_pl_invoice, envoye_transitaire, devis_transitaire, numero_reception_vs, avis_complement, contacts_transitaire, carton_marks, photo_carton_marks, infos_transport, arrivee, reception_vs, reception_elvetis, quantites_recues, facture_transitaire, solde_fournisseur, facture_stock, ima. Les tâches « doc » se cochent seules au dépôt du document.',
+      { id: z.number().int(), code: z.string(), statut: z.enum(['todo', 'done', 'na']).optional(), note: z.string().optional() },
+      async ({ id, code, statut = 'done', note }) => { const r = await post(`/api/stock/bdc/${id}/taches/${encodeURIComponent(code)}`, { statut, note }); return okw({ phase: r.phase, prochaine_action: r.prochaine_action, bloquants: r.bloquants }, `BDC #${id} ${code} → ${statut}`); },
+      { write: true });
+
+    tool('stock_bdc_infos_set', 'Renseigne les infos de suivi : mode_transport (avion|mer), transport_infos, etd, date_eta (date théorique de réception), numero_reception_vs, commande_distributeur_id, acompte_montant/acompte_date, complement_montant/complement_date, complement_echeance, date_demande_devis, drive_url. Dates YYYY-MM-DD.',
+      { id: z.number().int(), mode_transport: z.enum(['avion', 'mer']).nullable().optional(), transport_infos: z.string().nullable().optional(), etd: z.string().nullable().optional(), date_eta: z.string().nullable().optional(),
+        numero_reception_vs: z.string().nullable().optional(), commande_distributeur_id: z.number().int().nullable().optional(), acompte_montant: z.number().nullable().optional(), acompte_date: z.string().nullable().optional(),
+        complement_montant: z.number().nullable().optional(), complement_date: z.string().nullable().optional(), complement_echeance: z.string().nullable().optional(), date_demande_devis: z.string().nullable().optional(), drive_url: z.string().nullable().optional() },
+      async ({ id, ...rest }) => { const body = compact(rest); const r = await put(`/api/stock/bdc/${id}/infos`, body); return okw({ phase: r.phase, dates: r.dates, prochaine_action: r.prochaine_action }, `BDC #${id} infos ${Object.keys(body).join(',')}`); },
+      { write: true });
+
+    tool('stock_bdc_contacts_set', 'Remplace les contacts d\'une commande (role transitaire|fournisseur|entrepot).',
+      { id: z.number().int(), contacts: z.array(z.object({ role: z.enum(['transitaire', 'fournisseur', 'entrepot']), nom: z.string().optional(), email: z.string().optional(), tel: z.string().optional() })) },
+      async ({ id, contacts }) => { const r = await put(`/api/stock/bdc/${id}/contacts`, { contacts }); return okw({ contacts: r.contacts }, `BDC #${id} ${contacts.length} contact(s)`); },
+      { write: true });
+
+    tool('stock_bdc_archiver', 'Archive une commande dont toutes les tâches de réception sont faites ou N/A (force:true sinon). Irréversible → confirm:true.',
+      { id: z.number().int(), force: z.boolean().optional(), confirm: z.boolean().optional() },
+      async (args) => needConfirm(args) || okw(await post(`/api/stock/bdc/${args.id}/archiver`, { force: !!args.force }), `BDC #${args.id} archivé`),
+      { write: true });
+
     // ==================== HORS STOCK — ÉCRITURE ====================
     tool('params_set', 'Modifie des paramètres de marge (clés : ecom_target_pct, amazon_target_pct, amazon_fee_pct, amazon_ship_per_unit, b2b_target_pct, b2b_ship_pct, shipping_surcharge_pct, packaging_per_order, marketing_includes_freelance, cost_fallback_default…). Renvoie le diff.',
       { params: z.record(z.number()) },
