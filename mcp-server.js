@@ -11,8 +11,13 @@
 // la table mcp_audit (GET /api/mcp/audit, tool mcp_audit_get).
 // ============================================================
 
+// Le transport du SDK appelle le global Web Crypto (crypto.randomUUID) ;
+// il n'existe pas sur Node < 19 (ReferenceError « crypto is not defined »).
+if (typeof globalThis.crypto === 'undefined') globalThis.crypto = require('crypto').webcrypto;
+
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { SUPPORTED_PROTOCOL_VERSIONS } = require('@modelcontextprotocol/sdk/types.js');
 const { z } = require('zod');
 
 const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'format YYYY-MM-DD')
@@ -20,6 +25,7 @@ const DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'format YYYY-MM-DD')
 const HEAVY_KEYS = ['daily', 'last30', 'streak', 'weekly', 'charts', 'html', 'details', 'sample'];
 
 function register(app, { port, apiKey, db }) {
+  console.log(`[MCP] node ${process.version} — webcrypto ${typeof globalThis.crypto !== 'undefined' ? 'ok' : 'ABSENT'}`);
   db.exec(`CREATE TABLE IF NOT EXISTS mcp_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts INTEGER NOT NULL,
@@ -393,6 +399,7 @@ function register(app, { port, apiKey, db }) {
   // (ex. ajouté par un client comme claude.ai) → 400 "Invalid JSON-RPC message".
   // On ne garde que les champs du standard et on journalise ce qu'on retire.
   const RPC_KEYS = new Set(['jsonrpc', 'id', 'method', 'params', 'result', 'error']);
+  const unsupportedPvSeen = new Set();
   function sanitizeRpc(body) {
     const one = (m) => {
       if (!m || typeof m !== 'object' || Array.isArray(m)) return m;
@@ -410,6 +417,23 @@ function register(app, { port, apiKey, db }) {
   app.post('/mcp', async (req, res) => {
     traceRequest(req, res);
     if (req.body && typeof req.body === 'object') req.body = sanitizeRpc(req.body);
+    // Un client peut annoncer une révision de protocole plus récente que le SDK
+    // (claude.ai : 2026-07-28) ; le SDK répondrait 400. Sans en-tête, il
+    // retombe sur la version négociée à l'initialize — on retire l'en-tête.
+    const pv = req.headers['mcp-protocol-version'];
+    if (pv && !SUPPORTED_PROTOCOL_VERSIONS.includes(pv)) {
+      if (!unsupportedPvSeen.has(pv)) { unsupportedPvSeen.add(pv); console.warn(`[MCP] MCP-Protocol-Version ${pv} non supporté par le SDK — en-tête ignoré (négocié: ${SUPPORTED_PROTOCOL_VERSIONS[0]})`); }
+      delete req.headers['mcp-protocol-version'];
+      // L'adaptateur Node du SDK (@hono/node-server) reconstruit les en-têtes
+      // depuis req.rawHeaders : il faut retirer la paire là aussi.
+      if (Array.isArray(req.rawHeaders)) {
+        const kept = [];
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          if (String(req.rawHeaders[i]).toLowerCase() !== 'mcp-protocol-version') kept.push(req.rawHeaders[i], req.rawHeaders[i + 1]);
+        }
+        req.rawHeaders = kept;
+      }
+    }
     // Le SDK exige Accept: application/json ET text/event-stream (406 sinon) ;
     // on complète un Accept incomplet plutôt que de refuser le client.
     const accept = String(req.headers.accept || '');
@@ -433,7 +457,17 @@ function register(app, { port, apiKey, db }) {
     }
   });
   const notAllowed = (req, res) => { traceRequest(req, res); res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed (stateless MCP)' }, id: null }); };
-  app.get('/mcp', notAllowed);
+  // GET /mcp : flux SSE inerte (keep-alive) plutôt que 405. Sans session, le
+  // serveur n'a rien à pousser, mais certains clients distants ouvrent ce
+  // flux après l'initialize et traitent un 405 comme une panne.
+  app.get('/mcp', (req, res) => {
+    traceRequest(req, res);
+    res.status(200).set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    res.write(': ok\n\n');
+    const ka = setInterval(() => { try { res.write(': keepalive\n\n'); } catch { /* fermé */ } }, 25000);
+    req.on('close', () => clearInterval(ka));
+  });
   app.delete('/mcp', notAllowed);
 
   app.get('/api/mcp/audit', (req, res) => {
