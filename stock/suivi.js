@@ -81,7 +81,7 @@ const SLA_DEFAULTS = {
   suivi_ecart_prix_pct: 5,
 };
 const INFO_FIELDS = ['mode_transport', 'transport_infos', 'etd', 'date_eta', 'numero_reception_vs', 'commande_distributeur_id',
-  'acompte_montant', 'acompte_date', 'complement_montant', 'complement_date', 'complement_echeance', 'date_demande_devis', 'drive_url'];
+  'acompte_montant', 'acompte_date', 'complement_montant', 'complement_date', 'complement_echeance', 'date_demande_devis', 'drive_url', 'notes'];
 const DATE_FIELDS = new Set(['etd', 'date_eta', 'acompte_date', 'complement_date', 'complement_echeance', 'date_demande_devis']);
 const MAX_DOC_BYTES = 20 * 1024 * 1024;
 const ALLOWED_MIME = /^(application\/pdf|image\/(png|jpeg|jpg|webp|heic)|application\/vnd\.openxmlformats-officedocument\.(spreadsheetml\.sheet|wordprocessingml\.document)|application\/vnd\.ms-excel|application\/msword|text\/csv)$/;
@@ -319,7 +319,7 @@ function listSuivi({ includeArchived = false } = {}) {
       prochaine_action: s.prochaine_action ? s.prochaine_action.label : null, prochaine_action_code: s.prochaine_action ? s.prochaine_action.code : null,
       bloquants: s.bloquants, severite: sev, progression: s.progression,
       montant_total: bdc.montant_total, devise: bdc.devise, eta: s.dates.eta, complement_echeance: s.dates.complement_echeance,
-      nb_documents: s.documents.length, prix_alertes: s.prix.nb_alertes,
+      nb_documents: s.documents.length, prix_alertes: s.prix.nb_alertes, has_notes: !!(bdc.notes && bdc.notes.trim()),
     });
   }
   rows.sort((a, b) => b.severite - a.severite || (b.jours_dans_phase || 0) - (a.jours_dans_phase || 0));
@@ -414,12 +414,13 @@ function setInfos(id, patch) {
     else if (['acompte_montant', 'complement_montant'].includes(k)) v = v === '' || v == null ? null : Number(v);
     else if (k === 'commande_distributeur_id') v = v === '' || v == null ? null : Number(v);
     else v = v === '' ? null : v;
-    if (bdc[k] !== v) { upd[k] = v; changes.push(`${k}=${DATE_FIELDS.has(k) ? toDay(v) : v}`); }
+    if (bdc[k] !== v) { upd[k] = v; if (k !== 'notes') changes.push(`${k}=${DATE_FIELDS.has(k) ? toDay(v) : v}`); }
   }
   if (Object.keys(upd).length) {
     updateBdc(id, upd);
     if ('date_eta' in upd) stockDb.updateBdcMeta(id, { date_eta: upd.date_eta }); // garde la cohérence avec l'ETA utilisée par le moteur
-    journal(id, 'infos', `Infos mises à jour : ${changes.join(', ')}`, upd);
+    // Les notes (texte libre, sauvegarde automatique) ne sont pas journalisées.
+    if (changes.length) { const { notes, ...meta } = upd; journal(id, 'infos', `Infos mises à jour : ${changes.join(', ')}`, meta); }
     avancerSiComplete(id);
   }
   return getSuivi(id);
