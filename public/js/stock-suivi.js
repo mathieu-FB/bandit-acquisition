@@ -29,11 +29,19 @@
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     return j;
   }
-  function toast(msg, kind) {
+  function toast(msg, kind, ms) {
     let t = $('svToast');
-    if (!t) { t = document.createElement('div'); t.id = 'svToast'; t.className = 'sv-toast'; document.body.appendChild(t); }
+    if (!t) { t = document.createElement('div'); t.id = 'svToast'; t.className = 'sv-toast'; document.body.appendChild(t); t.addEventListener('click', () => { t.className = 'sv-toast'; }); }
     t.textContent = msg; t.className = `sv-toast show ${kind || ''}`;
-    clearTimeout(t._h); t._h = setTimeout(() => { t.className = 'sv-toast'; }, 3000);
+    clearTimeout(t._h); t._h = setTimeout(() => { t.className = 'sv-toast'; }, ms || 3000);
+  }
+  // Résumé de la lecture IA de la packing list fournisseur (génération PL + invoice / carton marks)
+  function plInfo(p) {
+    if (!p) return '';
+    if (!p.documents.length) return 'aucune packing list fournisseur dans le dossier (dépose-la pour remplir cartons, poids et dimensions)';
+    if (!p.skus.length) return `packing list non exploitée${p.indisponible ? ' : ' + p.indisponible : ''}`;
+    const unmatched = p.documents.flatMap(d => d.unmatched);
+    return `packing list fournisseur lue : ${p.skus.length} SKU repris${unmatched.length ? `, ${unmatched.length} ligne(s) non rapprochée(s) (${unmatched.slice(0, 3).join(', ')})` : ''}`;
   }
   const run = async (fn, okMsg) => { try { const r = await fn(); if (okMsg) toast(okMsg, 'ok'); return r; } catch (e) { toast(e.message, 'err'); throw e; } };
 
@@ -132,6 +140,7 @@
     else if (t.statut === 'done') {
       state = docs.length ? docs.map(docChip).join('') : (t.auto ? '<span class="sv-state muted">auto</span>' : '');
       if (docs.length && t.mail && MAIL_LABELS[t.mail]) state += ` <a href="#" class="sv-state link" data-act="compose" data-template="${t.mail}">${MAIL_LABELS[t.mail]}</a>`;
+      if (docs.length && t.code === 'packing_list') state += ` <a href="#" class="sv-state link" data-act="lirepl" title="Claude lit la packing list : cartons, poids, dimensions par SKU (complète le référentiel)">lire avec l'IA</a>`;
       if (docs.length && t.aide && /^generer_/.test(t.aide)) state += ` <a href="#" class="sv-state link muted" data-act="aide" data-aide="${t.aide}" title="${AIDE[t.aide][0]} — remplace les fichiers générés">régénérer</a>`;
     }
     else if (t.type === 'doc') {
@@ -336,6 +345,16 @@
       else if (act === 'drivesync') { e.preventDefault(); el.disabled = true; el.textContent = 'Synchronisation…'; try { const r = await run(() => api('POST', `/api/stock/bdc/${id}/drive/sync`, {}), null); toast(r.errors ? `${r.uploaded} envoyé(s), ${r.errors} erreur(s)` : `${r.uploaded} fichier(s) envoyé(s) sur Drive`, r.errors ? 'err' : 'ok'); refresh(r.suivi); } catch { renderDetail(); } }
       else if (act === 'aide') { e.preventDefault(); aide(el.dataset.aide); }
       else if (act === 'compose') { e.preventDefault(); openCompose(el.dataset.template); }
+      else if (act === 'lirepl') {
+        e.preventDefault(); toast('Lecture de la packing list par Claude…', null, 60000);
+        try {
+          const r = await run(() => api('POST', `/api/stock/bdc/${id}/packing-list/extraire?force=1`), null);
+          const lignes = Object.entries(r.parSku).map(([sku, x]) => `${sku} : ${x.cartons ?? '?'} ctn × ${x.pcs_per_carton ?? '?'} pcs, ${x.gross_weight_carton_kg ?? '?'} kg, ${[x.carton_length_cm, x.carton_width_cm, x.carton_height_cm].map(v => v ?? '?').join('×')} cm`);
+          const unm = r.documents.flatMap(d => d.unmatched);
+          toast(lignes.length ? `Packing list lue — ${lignes.join(' · ')}${unm.length ? ` · non rapprochées : ${unm.join(', ')}` : ''}` : `Rien d'exploitable : ${r.indisponible || 'aucune ligne rapprochée des SKU de la commande'}`, lignes.length ? 'ok' : 'err', 15000);
+          openDetail(id);
+        } catch { /* toast déjà affiché */ }
+      }
       else if (act === 'deldoc') { e.preventDefault(); if (!confirm('Supprimer ce document ?')) return; refresh(await run(() => api('DELETE', `/api/stock/bdc/${id}/documents/${el.dataset.id}`), 'Document supprimé')); }
       else if (act === 'addcontact') { e.preventDefault(); box.querySelector('.sv-contacts').insertAdjacentHTML('beforeend', contactRow({ role: 'transitaire' }, true)); }
       else if (act === 'rmcontact') { e.preventDefault(); el.closest('.sv-contact').remove(); }
@@ -393,19 +412,19 @@
   async function aide(code) {
     const id = current.bdc.id;
     if (code === 'generer_pl_invoice') {
-      toast('Remplissage du template transitaire…');
+      toast('Lecture de la packing list fournisseur et remplissage du template transitaire…', null, 60000);
       try {
         const r = await run(() => api('POST', `/api/stock/bdc/${id}/documents/generer/pl-invoice`), null);
         const nbF = r.fichiers ? r.fichiers.length : 1;
-        toast(r.manques.length ? `${nbF} classeur(s) généré(s), ${r.nb_lignes} lignes · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku + ' (' + m.champs.join(', ') + ')').join(' ; ')}` : `${nbF} classeur(s) généré(s) : ${r.nb_lignes} lignes, livraison ${r.site}`, r.manques.length ? 'err' : 'ok');
+        toast(`${nbF} classeur(s) généré(s), ${r.nb_lignes} lignes, livraison ${r.site} · ${plInfo(r.packing_list)}${r.manques.length ? ` · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku + ' (' + m.champs.join(', ') + ')').join(' ; ')}` : ''}`, r.manques.length ? 'err' : 'ok', r.manques.length ? 12000 : 6000);
         refresh(r.suivi);
       } catch { /* toast déjà affiché */ }
     }
     else if (code === 'generer_carton_marks') {
-      toast('Génération des carton marks (photo Shopify, code-barres)…');
+      toast('Lecture de la packing list fournisseur et génération des carton marks…', null, 60000);
       try {
         const r = await run(() => api('POST', `/api/stock/bdc/${id}/documents/generer/carton-marks`), null);
-        toast(r.manques.length ? `${r.nb_documents} document(s) Word, ${r.pages} page(s) · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku + ' (' + m.champs.join(', ') + ')').join(' ; ')}` : `${r.nb_documents} document(s) Word générés, ${r.pages} page(s) carton`, r.manques.length ? 'err' : 'ok');
+        toast(`${r.nb_documents} document(s) Word, ${r.pages} page(s) carton · ${plInfo(r.packing_list)}${r.manques.length ? ` · ${r.manques.length} SKU incomplet(s) : ${r.manques.map(m => m.sku + ' (' + m.champs.join(', ') + ')').join(' ; ')}` : ''}`, r.manques.length ? 'err' : 'ok', r.manques.length ? 12000 : 6000);
         refresh(r.suivi);
       } catch { /* toast déjà affiché */ }
     }

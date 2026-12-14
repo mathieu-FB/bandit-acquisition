@@ -6630,6 +6630,11 @@ app.post('/api/stock/bdc/:id/documents/generer/pl-invoice', async (req, res) => 
   if (!requireAdmin(req, res)) return;
   try { res.json(await stockSuivi.genererPlInvoice(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
 });
+// Lecture IA des packing lists fournisseur de la commande (cache par document ; force=1 pour relire).
+app.post('/api/stock/bdc/:id/packing-list/extraire', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(await stockSuivi.donneesPackingList(Number(req.params.id), { force: req.query.force === '1' })); } catch (err) { suiviErr(res, err); }
+});
 // Carton marks (template Word) : un document par SKU, une page par carton ; photo produit depuis Shopify.
 app.post('/api/stock/bdc/:id/documents/generer/carton-marks', async (req, res) => {
   if (!requireAdmin(req, res)) return;
