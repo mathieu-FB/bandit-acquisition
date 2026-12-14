@@ -444,6 +444,77 @@ function hasTag(tagsStr, needle) {
 // Fetch toutes les commandes Shopify filtrées par un set de source_name donné.
 // Inclut line_items pour permettre le calcul COGS via margin.resolveCost.
 // Utilisé par b2bContribution (sources B2B exclusives de ALLOWED_SOURCES).
+// ------------------------------------------------------------
+// Cache par jour des commandes Shopify des canaux B2B / SAV.
+// Le cockpit lisait ces commandes en direct (~30 s pour un trimestre, 4 périodes par
+// ouverture). Chaque jour est stocké une fois ; les jours récents (J-2 → aujourd'hui) sont
+// rafraîchis toutes les 15 min, les plus anciens toutes les 36 h (remboursements).
+// Une récupération incomplète (erreur Shopify) n'est jamais mise en cache.
+// ------------------------------------------------------------
+const SRC_CACHE_SOURCES = () => new Set([...B2B_SOURCES, ...SAV_SOURCES]);
+const SRC_TTL_RECENT = 15 * 60 * 1000;
+const SRC_TTL_OLD = 36 * 3600 * 1000;
+let srcCacheReady = false;
+function srcCacheDb() {
+  const db = cache.getDb();
+  if (!srcCacheReady) { db.exec(`CREATE TABLE IF NOT EXISTS shopify_src_orders_cache (day TEXT PRIMARY KEY, fetched_at INTEGER NOT NULL, json TEXT NOT NULL)`); srcCacheReady = true; }
+  return db;
+}
+const parisToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Paris' });
+function eachDay(start, end) { const out = []; for (let d = new Date(start + 'T12:00:00Z'); d.toISOString().slice(0, 10) <= end; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10)); return out; }
+// Comme fetchShopifyOrdersBySource, mais échoue au lieu de renvoyer une liste partielle (429 : une nouvelle tentative).
+async function fetchShopifyOrdersBySourceStrict(start, end, sources) {
+  const startOffset = getParisOffset(new Date(`${start}T00:00:00`));
+  const endOffset = getParisOffset(new Date(`${end}T23:59:59`));
+  let url = `https://${process.env.SHOPIFY_STORE_URL}/admin/api/2024-01/orders.json?` + new URLSearchParams({
+    created_at_min: `${start}T00:00:00${startOffset}`, created_at_max: `${end}T23:59:59${endOffset}`, status: 'any', limit: '250',
+    fields: 'id,name,created_at,subtotal_price,total_tax,source_name,financial_status,refunds,line_items,total_shipping_price_set,tags,billing_address,customer',
+  }).toString();
+  const out = [];
+  while (url) {
+    let r = await fetch(url, { headers: { 'X-Shopify-Access-Token': process.env.SHOPIFY_ACCESS_TOKEN, 'Content-Type': 'application/json' } });
+    if (r.status === 429) { await new Promise(ok => setTimeout(ok, (Number(r.headers.get('retry-after')) || 2) * 1000)); r = await fetch(url, { headers: { 'X-Shopify-Access-Token': process.env.SHOPIFY_ACCESS_TOKEN, 'Content-Type': 'application/json' } }); }
+    if (!r.ok) throw new Error(`Shopify ${r.status} (commandes ${start} → ${end})`);
+    const data = await r.json();
+    out.push(...(data.orders || []).filter(o => sources.has(o.source_name)));
+    const link = r.headers.get('link');
+    const m = link && link.includes('rel="next"') ? link.match(/<([^>]+)>;\s*rel="next"/) : null;
+    url = m ? m[1] : null;
+  }
+  return out;
+}
+let srcQueue = Promise.resolve(); // rafraîchissements sérialisés : les 4 périodes du cockpit ne téléchargent pas 4 fois
+async function refreshSourceOrders(start, end, { force = false } = {}) {
+  const run = async () => {
+    const db = srcCacheDb();
+    const today = parisToday();
+    const recentFrom = formatDate(new Date(new Date(today + 'T12:00:00').getTime() - 2 * 86400000));
+    const rows = new Map(db.prepare(`SELECT day, fetched_at FROM shopify_src_orders_cache WHERE day BETWEEN ? AND ?`).all(start, end).map(r => [r.day, r.fetched_at]));
+    const nowMs = Date.now();
+    const stale = eachDay(start, end > today ? today : end).filter(d => force || !rows.has(d) || nowMs - rows.get(d) > (d >= recentFrom ? SRC_TTL_RECENT : SRC_TTL_OLD));
+    if (!stale.length) return { fetched: 0 };
+    const a = stale[0], b = stale[stale.length - 1];
+    const t0 = Date.now();
+    const orders = await fetchShopifyOrdersBySourceStrict(a, b, SRC_CACHE_SOURCES());
+    const byDay = {};
+    for (const o of orders) { const d = toParisDate(o.created_at); (byDay[d] = byDay[d] || []).push(o); }
+    const put = db.prepare(`INSERT OR REPLACE INTO shopify_src_orders_cache (day, fetched_at, json) VALUES (?, ?, ?)`);
+    db.transaction(() => { for (const d of eachDay(a, b)) put.run(d, Date.now(), JSON.stringify(byDay[d] || [])); })();
+    console.log(`[ShopifyCache] commandes B2B/SAV ${a} → ${b} : ${orders.length} commande(s) en ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    return { fetched: orders.length, from: a, to: b };
+  };
+  const p = srcQueue.then(run, run);
+  srcQueue = p.catch(() => {});
+  return p;
+}
+// Lecture : met à jour les jours périmés puis renvoie les commandes des sources demandées.
+async function fetchShopifyOrdersBySourceCached(start, end, sources, opts = {}) {
+  if (!process.env.SHOPIFY_STORE_URL || !process.env.SHOPIFY_ACCESS_TOKEN) return fetchShopifyOrdersBySource(start, end, sources);
+  await refreshSourceOrders(start, end, opts);
+  const rows = srcCacheDb().prepare(`SELECT json FROM shopify_src_orders_cache WHERE day BETWEEN ? AND ? ORDER BY day`).all(start, end);
+  return rows.flatMap(r => JSON.parse(r.json)).filter(o => sources.has(o.source_name));
+}
+
 async function fetchShopifyOrdersBySource(start, end, sources) {
   const startOffset = getParisOffset(new Date(`${start}T00:00:00`));
   const endOffset = getParisOffset(new Date(`${end}T23:59:59`));
@@ -5562,6 +5633,17 @@ cron.schedule('0 8 * * 1-6', async () => {
   }
 }, { timezone: 'Europe/Paris' });
 
+// Cache B2B/SAV Shopify : trimestre en cours préchauffé au démarrage puis toutes les 15 min (le cockpit ne télécharge plus rien).
+function warmSourceOrders() {
+  if (!process.env.SHOPIFY_STORE_URL || !process.env.SHOPIFY_ACCESS_TOKEN) return;
+  const t = parisToday(); const [y, m] = t.split('-').map(Number);
+  const qStart = `${y}-${String(Math.floor((m - 1) / 3) * 3 + 1).padStart(2, '0')}-01`;
+  const from = qStart < `${t.slice(0, 7)}-01` ? qStart : formatDate(new Date(new Date(qStart + 'T12:00:00').getTime() - 31 * 86400000)); // début de trimestre : inclut le mois précédent
+  refreshSourceOrders(from, t).catch(e => console.error('[ShopifyCache] préchauffage:', e.message));
+}
+setTimeout(warmSourceOrders, 20 * 1000);
+cron.schedule('*/15 * * * *', warmSourceOrders, { timezone: 'Europe/Paris' });
+
 // Sorties B2B : synchro des drafts Shopify B2B ouverts toutes les 2 h (le moteur lit les commandes distributeur).
 cron.schedule('25 */2 * * *', async () => {
   try {
@@ -7173,7 +7255,7 @@ app.get('/api/b2b/shopify-detail', async (req, res) => {
     const end = (req.query.end || today).toString();
     const TAX_RATE = 1.2;
 
-    const orders = await fetchShopifyOrdersBySource(start, end, B2B_SOURCES);
+    const orders = await fetchShopifyOrdersBySourceCached(start, end, B2B_SOURCES, { force: req.query.force === '1' });
     const voided = orders.filter(o => o.financial_status === 'voided').length;
     const outOfRange = orders.filter(o => toParisDate(o.created_at) < start || toParisDate(o.created_at) > end).length;
     const withoutB2bTag = orders.filter(o => !hasTag(o.tags, 'b2b')).length;
@@ -7304,7 +7386,7 @@ app.get('/api/sav-costs/detail', async (req, res) => {
     const start = (req.query.start || today).toString();
     const end = (req.query.end || today).toString();
 
-    const orders = await fetchShopifyOrdersBySource(start, end, SAV_SOURCES);
+    const orders = await fetchShopifyOrdersBySourceCached(start, end, SAV_SOURCES, { force: req.query.force === '1' });
     const valid = orders.filter(o =>
       o.financial_status !== 'voided' &&
       toParisDate(o.created_at) >= start &&
@@ -8647,7 +8729,7 @@ const marginApi = require('./margin-routes').register(app, {
 require('./engines-routes').register(app, {
   ...marginApi, ensureCached, fetchAmazonSalesMetrics, isAmazonConfigured, fetchAllWonDealsCached, B2B_EXCLUDED_CLIENTS, formatDate, objectiveStores,
   getAmazonAdSpendMonth, fetchAmazonAdSpend, isAmazonAdsConfigured,
-  B2B_SOURCES, fetchShopifyOrdersBySource, toParisDate, orderNetSalesHT, hasTag,
+  B2B_SOURCES, fetchShopifyOrdersBySource: fetchShopifyOrdersBySourceCached, toParisDate, orderNetSalesHT, hasTag,
 });
 subscribers.register(app);
 // Serveur MCP (pilotage depuis Claude) — actif seulement si MCP_API_KEY est définie.
