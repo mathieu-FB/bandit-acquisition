@@ -504,13 +504,42 @@ function setTache(id, code, statut, note) {
   const bdc = loadBdc(id);
   const leader = SHIPMENT_TASKS.has(code) ? leaderOf(bdc) : null;
   const target = leader || bdc; // tâche d'expédition d'une suiveuse → écrite sur la porteuse
+  if (statut === 'todo') {
+    // Une tâche cochée automatiquement (donnée, document, contact) ne se décoche pas : il faut changer la donnée.
+    const eff = getSuivi(id, { journalLimit: 1 }).phases.flatMap(p => p.taches).find(t => t.code === code);
+    if (eff && eff.statut === 'done' && eff.auto) {
+      throw new Error(def.type === 'doc' ? 'tâche cochée par le document déposé : supprime le document pour la rouvrir'
+        : def.contacts ? 'tâche cochée par le contact enregistré : retire le contact pour la rouvrir'
+        : def.champs ? `tâche cochée car « ${def.champs.join(' / ')} » est renseigné : modifie ou efface ce champ (onglet Transport & paiements)`
+        : 'tâche déduite automatiquement (réception saisie) : elle ne se décoche pas à la main');
+    }
+  }
   st.setTache.run(target.id, code, statut, statut === 'done' ? now() : null, note || null);
   if (def.date && statut === 'done' && !target[def.date]) updateBdc(target.id, { [def.date]: now() });
   const msg = `${labelOf(def, target)} → ${statut === 'done' ? 'fait' : statut === 'na' ? 'non applicable' : 'à faire'}${note ? ' — ' + note : ''}`;
   journal(target.id, 'tache', msg, { code, statut });
   if (leader) journal(id, 'tache', `${msg} (expédition portée par ${refOf(leader)})`, { code, statut, via: leader.id });
+  // Réouvrir une tâche d'une phase déjà passée ramène la commande (et ses suiveuses concernées) à cette phase.
+  const encoreFaite = statut === 'todo' && (getSuivi(target.id, { journalLimit: 1 }).phases.flatMap(p => p.taches).find(t => t.code === code) || {}).statut === 'done';
+  if (statut === 'todo' && !encoreFaite) {
+    const phaseTache = PHASES.find(p => p.taches.some(t => t.code === code));
+    for (const b of [target, ...(SHIPMENT_TASKS.has(code) ? followersOf(target.id).map(f => loadBdc(f.id)) : [])]) reculerPhase(b.id, phaseTache.code, `tâche « ${labelOf(def, b)} » réouverte`);
+  }
   avancerGroupe(target.id);
   return getSuivi(id);
+}
+// Ramène une commande à une phase antérieure (pas pour une tâche de validation : la validation est explicite,
+// ni depuis une commande archivée). Le statut BDC suit pour que la phase ne soit pas re-déduite plus loin.
+function reculerPhase(id, phaseCode, raison) {
+  const b = loadBdc(id);
+  const to = PHASE_INDEX[phaseCode];
+  const from = PHASE_INDEX[b.phase];
+  if (from === undefined || to < PHASE_INDEX.acompte || to >= from || b.phase === 'archive') return false; // validation : action explicite, pas de retour
+  const ph = PHASES[to];
+  updateBdc(id, { phase: ph.code, phase_since: now() });
+  if (PHASE_INDEX[STATUT_TO_PHASE[b.statut] || 'validation'] > to) stockDb.updateBdcMeta(id, { statut: ph.statut });
+  journal(id, 'phase', `Phase ramenée à « ${ph.label} » (${raison})`, { from: b.phase, to: ph.code });
+  return true;
 }
 
 function addDocument(id, { type, nom, mime, buffer }) {

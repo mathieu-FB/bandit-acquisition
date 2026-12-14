@@ -133,6 +133,8 @@
     const del = d.shared ? `<a class="sv-shared" href="#bdc/${d.shared_with.id}" title="Document d'expédition porté par ${esc(d.shared_with.reference)} — se supprime depuis cette commande">⇄</a>` : `<button class="sv-x" data-act="deldoc" data-id="${d.id}" title="Supprimer">×</button>`;
     return `<span class="sv-file"><a href="/api/stock/bdc/${current.bdc.id}/documents/${d.id}" target="_blank" rel="noopener" title="${esc(d.nom)} · ${dateTime(d.uploaded_at)}">${esc(d.nom)}</a>${cloud}${del}</span>`;
   }
+  // Une tâche d'une phase déjà passée : la rouvrir ramène la commande à cette phase.
+  const PHASE_DONE_TASK = (t) => { const p = current.phases.find(x => x.taches.some(y => y.code === t.code)); return p && p.etat === 'done'; };
   function tacheRow(t) {
     const docs = t.doc ? current.documents.filter(d => d.type === t.doc) : [];
     let state = '';
@@ -152,9 +154,11 @@
       const aideLink = t.aide && AIDE[t.aide] ? ` · <a href="#" class="sv-state link" data-act="aide" data-aide="${t.aide}">${AIDE[t.aide][0]}</a>` : '';
       state = `<span class="sv-state warn">${esc(manque.join(', '))} → <a href="#" data-act="pane" data-pane="${t.champs ? 'transport' : 'contacts'}">${t.champs ? 'Transport & paiements' : 'Contacts'}</a>${aideLink}</span>`;
     } else if (t.aide && AIDE[t.aide]) state = `<a href="#" class="sv-state link" data-act="aide" data-aide="${t.aide}">${AIDE[t.aide][0]}</a>`;
-    const side = (t.shared ? `<a class="sv-shared" href="#bdc/${t.shared_with.id}" title="Élément d'expédition porté par ${esc(t.shared_with.reference)}">⇄ ${esc(t.shared_with.reference)}</a> ` : '') + (t.statut === 'todo' ? `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="na">N/A</button>` : `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="todo">annuler</button>`);
+    const side = (t.shared ? `<a class="sv-shared" href="#bdc/${t.shared_with.id}" title="Élément d'expédition porté par ${esc(t.shared_with.reference)}">⇄ ${esc(t.shared_with.reference)}</a> ` : '') + (t.statut === 'todo' ? `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="na">N/A</button>`
+      : t.auto && t.statut === 'done' ? (t.champs || t.type === 'saisie' ? `<button class="sv-link" data-act="pane" data-pane="${t.champs ? 'transport' : 'contacts'}" title="Cochée automatiquement : modifie ou efface la donnée pour la rouvrir">modifier</button>` : '')
+      : `<button class="sv-link" data-act="tache" data-code="${t.code}" data-statut="todo">${PHASE_DONE_TASK(t) ? 'rouvrir' : 'annuler'}</button>`);
     return `<li class="sv-task ${t.statut}">
-      <button class="sv-box" data-act="box" data-code="${t.code}" data-type="${t.type}" data-doc="${t.doc || t.doc_optionnel || ''}" data-statut="${t.statut}" data-champs="${t.champs ? 'transport' : (t.contacts ? 'contacts' : '')}" title="${t.statut === 'todo' ? 'Marquer fait' : 'Annuler'}">${t.statut === 'done' ? '✓' : t.statut === 'na' ? '–' : ''}</button>
+      <button class="sv-box" data-act="box" data-code="${t.code}" data-type="${t.type}" data-doc="${t.doc || t.doc_optionnel || ''}" data-statut="${t.statut}" data-auto="${t.auto && t.statut === 'done' ? 1 : ''}" data-champs="${t.champs ? 'transport' : (t.contacts ? 'contacts' : '')}" title="${t.statut === 'todo' ? 'Marquer fait' : 'Annuler'}">${t.statut === 'done' ? '✓' : t.statut === 'na' ? '–' : ''}</button>
       <div class="sv-task-main"><span class="sv-task-label">${esc(t.label)}</span>${t.note ? `<span class="sv-sub">${esc(t.note)}</span>` : ''}<span class="sv-task-state">${state}</span></div>
       <div class="sv-task-side">${side}</div></li>`;
   }
@@ -326,11 +330,18 @@
     box.addEventListener('click', async (e) => {
       const el = e.target.closest('[data-act]'); if (!el) return;
       const act = el.dataset.act;
-      if (act === 'tache') { e.preventDefault(); refresh(await run(() => api('POST', `/api/stock/bdc/${id}/taches/${el.dataset.code}`, { statut: el.dataset.statut }), el.dataset.statut === 'done' ? 'Tâche cochée' : el.dataset.statut === 'na' ? 'Marquée non applicable' : 'Tâche réouverte')); }
+      if (act === 'tache') {
+        e.preventDefault();
+        const avant = current.phase;
+        const r = await run(() => api('POST', `/api/stock/bdc/${id}/taches/${el.dataset.code}`, { statut: el.dataset.statut }), null);
+        toast(el.dataset.statut === 'done' ? 'Tâche cochée' : el.dataset.statut === 'na' ? 'Marquée non applicable' : r.phase !== avant ? `Tâche réouverte — commande ramenée en « ${r.phase_label} »` : 'Tâche réouverte', 'ok', 4000);
+        refresh(r);
+      }
       else if (act === 'box') {
         e.preventDefault();
-        const { code, type, doc, statut, champs } = el.dataset;
-        if (statut !== 'todo') refresh(await run(() => api('POST', `/api/stock/bdc/${id}/taches/${code}`, { statut: 'todo' }), 'Tâche réouverte'));
+        const { code, type, doc, statut, champs, auto } = el.dataset;
+        if (auto) { if (type === 'saisie') showPane(champs || 'transport'); else toast(type === 'doc' ? 'Cochée par le document déposé : supprime-le (×) pour rouvrir la tâche' : 'Cochée automatiquement à partir des données de la commande', null, 5000); }
+        else if (statut !== 'todo') refresh(await run(() => api('POST', `/api/stock/bdc/${id}/taches/${code}`, { statut: 'todo' }), 'Tâche réouverte'));
         else if (type === 'doc') pick(doc);
         else if (type === 'saisie') showPane(champs || 'transport');
         else refresh(await run(() => api('POST', `/api/stock/bdc/${id}/taches/${code}`, { statut: 'done' }), 'Tâche cochée'));
