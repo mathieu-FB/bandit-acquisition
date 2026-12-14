@@ -12,6 +12,7 @@ const path = require('path');
 const MODELS = ['claude-sonnet-5', 'claude-sonnet-4-6']; // le second sert de repli si le premier est refusé
 const API = 'https://api.anthropic.com/v1/messages';
 const MAX_TEXT = 60000;
+const VERSION = 2; // v2 : bloc exporter
 let db, st;
 let client = null; // injectable (tests) : async ({ model, system, messages, tools, tool_choice }) → réponse API
 const refused = new Set(); // modèles refusés par l'API (non disponibles sur le compte) : on ne les retente pas
@@ -53,6 +54,14 @@ const TOOL = {
           required: ['sku', 'cartons', 'pcs_per_carton', 'qty', 'gross_weight_carton_kg', 'carton_length_cm', 'carton_width_cm', 'carton_height_cm'],
         },
       },
+      exporter: {
+        type: 'object', description: 'Bloc exportateur / shipper / seller tel qu\'écrit sur le document (le fournisseur, pas French Bandit)',
+        properties: {
+          company: { type: ['string', 'null'] }, address: { type: ['string', 'null'], description: 'Rue / bâtiment / zone (sans ville ni pays)' },
+          city_country: { type: ['string', 'null'], description: 'Ville, province, code postal, pays' },
+          phone: { type: ['string', 'null'] }, email: { type: ['string', 'null'] }, vat: { type: ['string', 'null'] }, eori: { type: ['string', 'null'] },
+        },
+      },
       totals: { type: 'object', properties: { cartons: { type: ['number', 'null'] }, gross_weight_kg: { type: ['number', 'null'] }, qty: { type: ['number', 'null'] } } },
       notes: { type: 'string', description: 'Remarques : unités converties, lignes ambiguës, totaux incohérents' },
     },
@@ -65,6 +74,7 @@ Règles :
 - Une ligne par SKU de la commande. Rapproche chaque ligne du document avec les SKU fournis (par référence, désignation, quantité). Si une ligne ne correspond à aucun SKU, renvoie sku = null avec supplier_ref.
 - Les poids demandés sont ceux d'UN carton en kg (si le document donne le poids total de la ligne, divise par le nombre de cartons ; si grammes, convertis). Si le document donne un poids par pièce, multiplie par les pièces par carton.
 - Dimensions en cm d'un carton (convertis mm/inch). Si plusieurs tailles de cartons pour une même ligne, prends la taille principale et signale-le dans notes.
+- Bloc exporter : recopie l'identité du fournisseur qui expédie (exporter / shipper / seller / from), en caractères latins si le document en contient. Jamais les coordonnées de French Bandit (consignee / buyer).
 - Si une donnée est absente, mets null : n'invente rien.
 - Si une ligne a un carton incomplet (reste), cartons = nombre total de cartons incluant le dernier.
 Réponds uniquement via l'outil packing_list_rows.`;
@@ -107,7 +117,10 @@ async function packingList({ doc, lignes, force = false }) {
   const size = fs.existsSync(doc.abspath) ? fs.statSync(doc.abspath).size : 0;
   if (!size) return { ok: false, reason: 'fichier introuvable' };
   const cached = st.get.get(doc.id);
-  if (cached && !force && cached.file_size === size) return { ...JSON.parse(cached.json), model: cached.model, cached: true };
+  if (cached && !force && cached.file_size === size) {
+    const c0 = JSON.parse(cached.json);
+    if (c0.v >= VERSION) return { ...c0, model: cached.model, cached: true }; // extractions plus anciennes (sans bloc exporter) : relues
+  }
   const c = contentFor(doc);
   if (!c) return { ok: false, reason: `format non pris en charge pour l'extraction (${doc.mime || path.extname(doc.nom)}) : dépose un PDF, un Excel ou une image` };
   const skuList = lignes.map(l => `- ${l.sku} — ${l.nom_en || l.nom_court || ''} — ${l.qte} pcs commandées`).join('\n');
@@ -130,7 +143,10 @@ async function packingList({ doc, lignes, force = false }) {
   }));
   // Pièces par carton déduites si le document ne donne que cartons + quantité
   for (const r of rows) if (!r.pcs_per_carton && r.cartons && r.qty && r.qty % r.cartons === 0) r.pcs_per_carton = r.qty / r.cartons;
-  const out = { ok: true, rows: rows.filter(r => r.sku), unmatched: rows.filter(r => !r.sku), totals: use.input.totals || null, notes: use.input.notes || '', kind: c.kind, usage: resp.usage || null };
+  const e = use.input.exporter || {};
+  const clean = (v) => (v == null || !String(v).trim() ? null : String(v).replace(/\s+/g, ' ').trim());
+  const exporter = Object.fromEntries(['company', 'address', 'city_country', 'phone', 'email', 'vat', 'eori'].map(k => [k, clean(e[k])]));
+  const out = { v: VERSION, ok: true, exporter: Object.values(exporter).some(Boolean) ? exporter : null, rows: rows.filter(r => r.sku), unmatched: rows.filter(r => !r.sku), totals: use.input.totals || null, notes: use.input.notes || '', kind: c.kind, usage: resp.usage || null };
   st.put.run(doc.id, doc.bdc_id, 'packing_list', model, JSON.stringify(out), size, Date.now());
   return { ...out, model, cached: false };
 }
