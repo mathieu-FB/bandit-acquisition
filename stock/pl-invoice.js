@@ -25,9 +25,12 @@ const lines = (s) => String(s || '').split(/\r?\n|;\s*/).map(x => x.trim()).filt
 const dayIso = (d) => d.toISOString().slice(0, 10);
 const siteFor = (bdc) => SITES[(bdc.type_commande || 'stock') === 'distributeur' ? 'distributeur' : 'stock'];
 
-function exporterBlock(f) {
+// Bloc EXPORTER : identité lue sur la packing list du fournisseur (prioritaire), sinon fiche fournisseur.
+function exporterBlock(f, e = null) {
   const adr = lines(f.adresse);
-  return [`Company: ${f.nom || ''}`, `Address: ${adr[0] || ''}`, `City / Country: ${adr.slice(1).join(', ')}`, `Phone / Email: ${[f.contact, f.email].filter(Boolean).join(' / ')}`, `VAT No.: ${f.tva || ''}`, `EORI No.: ${f.eori || ''}`].join('\n');
+  const x = e || {};
+  return [`Company: ${x.company || f.nom || ''}`, `Address: ${x.address || adr[0] || ''}`, `City / Country: ${x.city_country || adr.slice(1).join(', ')}`,
+    `Phone / Email: ${[x.phone || f.contact, x.email || f.email].filter(Boolean).join(' / ')}`, `VAT No.: ${x.vat || f.tva || ''}`, `EORI No.: ${x.eori || f.eori || ''}`].join('\n');
 }
 function consigneeBlock(params, fallback) {
   if (!params.societe_nom && !params.societe_adresse) return fallback; // on garde le bloc French Bandit du template
@@ -120,7 +123,10 @@ async function build({ commandes, getRef, params = {}, date = new Date() }) {
 
     // ---- Packing list : en-tête ----
     const consignee = consigneeBlock(params, pl.getCell('E4').value);
-    pl.getCell('A4').value = exporterBlock(f);
+    const exporter = exporterBlock(f, (cs.find(c => c.exporter) || {}).exporter || null);
+    pl.getCell('A4').value = exporter;
+    // L'invoice reprend l'exporter par formule : valeur en cache mise à jour pour les aperçus sans recalcul (Drive, Quick Look)
+    inv.getCell('A4').value = { formula: `IF('Packing List'!A4="","",'Packing List'!A4)`, result: exporter };
     pl.getCell('E4').value = consignee;
     pl.getCell('B10').value = refs.join(' + ');
     setDate(pl.getCell('D10'), date);

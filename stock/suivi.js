@@ -672,7 +672,7 @@ const compactObj = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) =>
 async function donneesPackingList(bdcId, { force = false } = {}) {
   const docs = st.docs.all(bdcId).filter(d => d.type === 'packing_list');
   const lignes = stockDb.getBdcLignes(bdcId).map(l => { const r = stockDb.getReferentielSku(l.sku) || {}; return { sku: l.sku, nom_court: r.nom_court, nom_en: r.nom_en, qte: Math.max(0, (l.qte_commandee || 0) - (l.qte_annulee_fournisseur || 0)) }; });
-  const out = { parSku: {}, documents: [], indisponible: null };
+  const out = { parSku: {}, documents: [], indisponible: null, exporter: null };
   if (!docs.length || !lignes.length) return out;
   for (const d of docs) {
     let r;
@@ -681,10 +681,24 @@ async function donneesPackingList(bdcId, { force = false } = {}) {
     out.documents.push({ doc_id: d.id, nom: d.nom, ok: !!r.ok, cached: !!r.cached, model: r.model || null, reason: r.reason || null, matched: r.ok ? r.rows.map(x => x.sku) : [], unmatched: r.ok ? r.unmatched.map(x => x.supplier_ref || x.description || '?') : [], notes: r.notes || '' });
     if (!r.ok) { if (!out.indisponible) out.indisponible = r.reason; continue; }
     for (const row of r.rows) out.parSku[row.sku] = { ...(out.parSku[row.sku] || {}), ...compactObj(row) };
+    if (r.exporter) out.exporter = { ...(out.exporter || {}), ...compactObj(r.exporter) }; // la packing list la plus récente l'emporte
     if (!r.cached) journal(bdcId, 'extraction', `Packing list fournisseur lue (${d.nom}) : ${r.rows.length} SKU rapproché(s)${r.unmatched.length ? `, ${r.unmatched.length} ligne(s) non rapprochée(s)` : ''}`, { doc_id: d.id, model: r.model, skus: r.rows.map(x => x.sku), unmatched: r.unmatched, notes: r.notes });
   }
   for (const [sku, x] of Object.entries(out.parSku)) completerReferentiel(sku, x);
+  if (out.exporter) completerFournisseur(loadBdc(bdcId).fournisseur_id, out.exporter);
   return out;
+}
+// Fiche fournisseur complétée depuis le bloc exporter de sa packing list (champs vides uniquement).
+function completerFournisseur(fournisseurId, e) {
+  const f = stockDb.getFournisseurById(fournisseurId);
+  if (!f) return;
+  const patch = {};
+  const adresse = [e.address, e.city_country].filter(Boolean).join('\n');
+  if (!(f.adresse || '').trim() && adresse) patch.adresse = adresse;
+  if (!(f.email || '').trim() && e.email) patch.email = e.email;
+  if (!(f.contact || '').trim() && e.phone) patch.contact = e.phone;
+  const keys = Object.keys(patch);
+  if (keys.length) db.prepare(`UPDATE stock_fournisseurs SET ${keys.map(k => `${k} = @${k}`).join(', ')}, updated_at = @now WHERE id = @id`).run({ ...patch, now: now(), id: f.id });
 }
 function completerReferentiel(sku, x) {
   const r = stockDb.getReferentielSku(sku);
@@ -718,7 +732,7 @@ function refAvecPackingList(extraits, sku, bdcId) {
 }
 const resumeExtraction = (extraits) => {
   const all = Object.values(extraits);
-  return { documents: all.flatMap(e => e.documents), skus: [...new Set(all.flatMap(e => Object.keys(e.parSku)))], indisponible: all.map(e => e.indisponible).find(Boolean) || null };
+  return { documents: all.flatMap(e => e.documents), skus: [...new Set(all.flatMap(e => Object.keys(e.parSku)))], indisponible: all.map(e => e.indisponible).find(Boolean) || null, exporter: all.map(e => e.exporter).find(Boolean) || null };
 };
 
 // Template transitaire (Sparx) rempli : un classeur par fournisseur de l'expédition.
@@ -727,13 +741,13 @@ async function genererPlInvoice(id) {
   const bdc = loadBdc(id);
   const leader = leaderOf(bdc) || bdc;
   const groupe = [leader, ...followersOf(leader.id).map(f => loadBdc(f.id))];
-  const commandes = groupe.map(b => {
-    const f = stockDb.getFournisseurById(b.fournisseur_id) || { id: b.fournisseur_id, nom: '?' };
-    return { bdc: b, fournisseur: { ...f, code: fournisseurCode(f) }, lignes: stockDb.getBdcLignes(b.id) };
-  });
-  const params = Object.fromEntries(stockDb.listParametresGlobaux().map(p => [p.key, p.value]));
   const extraits = {};
   for (const b of groupe) extraits[b.id] = await donneesPackingList(b.id);
+  const commandes = groupe.map(b => {
+    const f = stockDb.getFournisseurById(b.fournisseur_id) || { id: b.fournisseur_id, nom: '?' };
+    return { bdc: b, fournisseur: { ...f, code: fournisseurCode(f) }, lignes: stockDb.getBdcLignes(b.id), exporter: extraits[b.id].exporter };
+  });
+  const params = Object.fromEntries(stockDb.listParametresGlobaux().map(p => [p.key, p.value]));
   const out = await plInvoice.build({ commandes, getRef: (sku, bdcId) => refAvecPackingList(extraits, sku, bdcId), params });
   for (const d of st.docs.all(leader.id)) if (d.type === 'modele_pl_invoice' && /^PL-Invoice /.test(d.nom)) deleteDocument(leader.id, d.id);
   for (const f of out.fichiers) addDocument(id, { type: 'modele_pl_invoice', nom: f.filename, mime: f.mime, buffer: f.buffer });
