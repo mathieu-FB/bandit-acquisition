@@ -25,6 +25,7 @@ const drive = require('./drive');
 const mails = require('./mails'); // modèles de mails, relances, digest (charge ce module en différé)
 const plInvoice = require('./pl-invoice');
 const cartonMarks = require('./carton-marks');
+const extraction = require('./extraction'); // lecture IA des packing lists fournisseur
 
 const TYPES ={ stock: 'Stock VS', distributeur: 'Drop-ship distributeur' };
 const isDistrib = (b) => (b.type_commande || 'stock') === 'distributeur';
@@ -152,6 +153,7 @@ function init({ docsDir: dir }) {
   db.exec(`UPDATE stock_bdc SET type_commande = CASE WHEN commande_distributeur_id IS NOT NULL THEN 'distributeur' ELSE 'stock' END WHERE type_commande IS NULL`);
   migrerProductionEnCours();
   mails.init({ db, docsDir }); // après la création des tables documents/journal qu'il lit
+  extraction.init({ db });
 
   st = {
     bdc: db.prepare(`SELECT * FROM stock_bdc WHERE id = ?`),
@@ -662,6 +664,63 @@ function purger({ keep = [], dryRun = true } = {}) {
 // ---------- Génération du modèle packing list + invoice (XLSX) ----------
 // Une expédition = un classeur : toutes les commandes du groupe (porteuse + suiveuses),
 // une facture par fournisseur. Stocké comme document « modele_pl_invoice » (coche la tâche, part sur Drive).
+// ---------- Données carton depuis la packing list fournisseur (extraction IA, en cache par document) ----------
+// Lit les documents « packing_list » de la commande, rapproche les lignes des SKU et renvoie
+// { parSku, documents, indisponible }. Les valeurs trouvées complètent le référentiel (champs vides
+// seulement) : les prochaines commandes du même SKU en profitent sans nouvelle extraction.
+const compactObj = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null && v !== ''));
+async function donneesPackingList(bdcId, { force = false } = {}) {
+  const docs = st.docs.all(bdcId).filter(d => d.type === 'packing_list');
+  const lignes = stockDb.getBdcLignes(bdcId).map(l => { const r = stockDb.getReferentielSku(l.sku) || {}; return { sku: l.sku, nom_court: r.nom_court, nom_en: r.nom_en, qte: Math.max(0, (l.qte_commandee || 0) - (l.qte_annulee_fournisseur || 0)) }; });
+  const out = { parSku: {}, documents: [], indisponible: null };
+  if (!docs.length || !lignes.length) return out;
+  for (const d of docs) {
+    let r;
+    try { r = await extraction.packingList({ doc: { ...d, abspath: getDocumentFile(bdcId, d.id).abspath }, lignes, force }); }
+    catch (e) { r = { ok: false, reason: e.message }; }
+    out.documents.push({ doc_id: d.id, nom: d.nom, ok: !!r.ok, cached: !!r.cached, model: r.model || null, reason: r.reason || null, matched: r.ok ? r.rows.map(x => x.sku) : [], unmatched: r.ok ? r.unmatched.map(x => x.supplier_ref || x.description || '?') : [], notes: r.notes || '' });
+    if (!r.ok) { if (!out.indisponible) out.indisponible = r.reason; continue; }
+    for (const row of r.rows) out.parSku[row.sku] = { ...(out.parSku[row.sku] || {}), ...compactObj(row) };
+    if (!r.cached) journal(bdcId, 'extraction', `Packing list fournisseur lue (${d.nom}) : ${r.rows.length} SKU rapproché(s)${r.unmatched.length ? `, ${r.unmatched.length} ligne(s) non rapprochée(s)` : ''}`, { doc_id: d.id, model: r.model, skus: r.rows.map(x => x.sku), unmatched: r.unmatched, notes: r.notes });
+  }
+  for (const [sku, x] of Object.entries(out.parSku)) completerReferentiel(sku, x);
+  return out;
+}
+function completerReferentiel(sku, x) {
+  const r = stockDb.getReferentielSku(sku);
+  if (!r) return;
+  const patch = {};
+  if (!(Number(r.colisage) > 1) && x.pcs_per_carton > 0) patch.colisage = Math.round(x.pcs_per_carton);
+  if (r.carton_poids_brut == null && x.gross_weight_carton_kg > 0) patch.carton_poids_brut = x.gross_weight_carton_kg;
+  if (r.carton_longueur == null && x.carton_length_cm > 0) patch.carton_longueur = x.carton_length_cm;
+  if (r.carton_largeur == null && x.carton_width_cm > 0) patch.carton_largeur = x.carton_width_cm;
+  if (r.carton_hauteur == null && x.carton_height_cm > 0) patch.carton_hauteur = x.carton_height_cm;
+  if (!r.hs_code_10 && !r.hs_code_6 && x.hs_code) patch[x.hs_code.length >= 8 ? 'hs_code_10' : 'hs_code_6'] = x.hs_code;
+  if (!r.pays_fabrication && x.origin) patch.pays_fabrication = x.origin;
+  if (!r.nom_en && x.description) patch.nom_en = x.description;
+  const keys = Object.keys(patch);
+  if (!keys.length) return;
+  db.prepare(`UPDATE stock_referentiel_sku SET ${keys.map(k => `${k} = @${k}`).join(', ')}, updated_at = @now WHERE sku = @sku`).run({ ...patch, now: now(), sku });
+}
+// Référentiel d'un SKU enrichi des données de la packing list de la commande (prioritaires pour les cartons).
+function refAvecPackingList(extraits, sku, bdcId) {
+  const r = stockDb.getReferentielSku(sku) || {};
+  const x = extraits[bdcId] && extraits[bdcId].parSku[sku];
+  if (!x) return r;
+  return {
+    ...r,
+    colisage: x.pcs_per_carton || r.colisage, cartons_fournisseur: x.cartons || null,
+    carton_poids_brut: x.gross_weight_carton_kg ?? r.carton_poids_brut, carton_poids_net: x.net_weight_carton_kg ?? null,
+    carton_longueur: x.carton_length_cm ?? r.carton_longueur, carton_largeur: x.carton_width_cm ?? r.carton_largeur, carton_hauteur: x.carton_height_cm ?? r.carton_hauteur,
+    hs_code_10: r.hs_code_10 || (x.hs_code && x.hs_code.length >= 8 ? x.hs_code : null), hs_code_6: r.hs_code_6 || (x.hs_code && x.hs_code.length < 8 ? x.hs_code : null),
+    pays_fabrication: r.pays_fabrication || x.origin || null, nom_en: r.nom_en || x.description || null,
+  };
+}
+const resumeExtraction = (extraits) => {
+  const all = Object.values(extraits);
+  return { documents: all.flatMap(e => e.documents), skus: [...new Set(all.flatMap(e => Object.keys(e.parSku)))], indisponible: all.map(e => e.indisponible).find(Boolean) || null };
+};
+
 // Template transitaire (Sparx) rempli : un classeur par fournisseur de l'expédition.
 // Les classeurs générés précédemment (nom « PL-Invoice … ») sont remplacés.
 async function genererPlInvoice(id) {
@@ -673,13 +732,16 @@ async function genererPlInvoice(id) {
     return { bdc: b, fournisseur: { ...f, code: fournisseurCode(f) }, lignes: stockDb.getBdcLignes(b.id) };
   });
   const params = Object.fromEntries(stockDb.listParametresGlobaux().map(p => [p.key, p.value]));
-  const out = await plInvoice.build({ commandes, getRef: (sku) => stockDb.getReferentielSku(sku), params });
+  const extraits = {};
+  for (const b of groupe) extraits[b.id] = await donneesPackingList(b.id);
+  const out = await plInvoice.build({ commandes, getRef: (sku, bdcId) => refAvecPackingList(extraits, sku, bdcId), params });
   for (const d of st.docs.all(leader.id)) if (d.type === 'modele_pl_invoice' && /^PL-Invoice /.test(d.nom)) deleteDocument(leader.id, d.id);
   for (const f of out.fichiers) addDocument(id, { type: 'modele_pl_invoice', nom: f.filename, mime: f.mime, buffer: f.buffer });
   journal(leader.id, 'generation', `Packing list + invoice (template transitaire) : ${out.fichiers.length} classeur${out.fichiers.length > 1 ? 's' : ''}, ${out.nb_lignes} ligne${out.nb_lignes > 1 ? 's' : ''}, ${groupe.length} commande${groupe.length > 1 ? 's' : ''}, livraison ${out.site}${out.manques.length ? ` — ${out.manques.length} SKU avec données manquantes` : ''}`, { manques: out.manques, fichiers: out.fichiers.map(f => f.filename) });
   return {
     suivi: getSuivi(id), fichiers: out.fichiers.map(f => ({ fichier: f.filename, fournisseur: f.fournisseur_nom, refs: f.refs, nb_lignes: f.nb_lignes, totaux: f.totaux, manques: f.manques })),
     fichier: out.fichiers[0].filename, manques: out.manques, nb_lignes: out.nb_lignes, feuilles: out.feuilles, totaux: out.totaux, site: out.site, commandes: groupe.map(refOf),
+    packing_list: resumeExtraction(extraits),
   };
 }
 
@@ -701,10 +763,11 @@ async function genererCartonMarks(id) {
   const lignes = stockDb.getBdcLignes(id).filter(l => (l.qte_commandee || 0) - (l.qte_annulee_fournisseur || 0) > 0);
   if (!lignes.length) throw new Error('aucune ligne à expédier sur cette commande');
   const prefix = `Carton-marks ${String(refOf(bdc)).replace(/[^A-Za-z0-9+_-]+/g, '_')} `;
+  const extraits = { [id]: await donneesPackingList(id) };
   for (const d of st.docs.all(id)) if (d.type === 'carton_marks' && d.nom.startsWith(prefix)) deleteDocument(id, d.id);
   const fichiers = [];
   for (const l of lignes) {
-    const ref = stockDb.getReferentielSku(l.sku) || {};
+    const ref = refAvecPackingList(extraits, l.sku, id);
     const photo = await fetchPhoto(ref.image_url);
     const out = await cartonMarks.build({ ligne: l, ref, reference: refOf(bdc), photo });
     addDocument(id, { type: 'carton_marks', nom: out.filename, mime: out.mime, buffer: out.buffer });
@@ -712,7 +775,7 @@ async function genererCartonMarks(id) {
   }
   const manques = fichiers.filter(f => f.manques.length).map(f => ({ sku: f.sku, champs: f.manques }));
   journal(id, 'generation', `Carton marks générés : ${fichiers.length} document${fichiers.length > 1 ? 's' : ''} Word, ${fichiers.reduce((a, f) => a + f.pages, 0)} page${fichiers.reduce((a, f) => a + f.pages, 0) > 1 ? 's' : ''}${manques.length ? ` — ${manques.length} SKU avec données manquantes` : ''}`, { fichiers: fichiers.map(f => f.fichier), manques });
-  return { suivi: getSuivi(id), fichiers, manques, nb_documents: fichiers.length, pages: fichiers.reduce((a, f) => a + f.pages, 0) };
+  return { suivi: getSuivi(id), fichiers, manques, nb_documents: fichiers.length, pages: fichiers.reduce((a, f) => a + f.pages, 0), packing_list: resumeExtraction(extraits) };
 }
 
 // ---------- Expédition groupée ----------
@@ -750,7 +813,7 @@ module.exports = {
   init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS, TYPES,
   getSuivi, listSuivi, cockpitBlock, verifierPrix,
   setTache, addDocument, getDocumentFile, deleteDocument, setInfos, setContacts, valider, archiver,
-  grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks, supprimerBdc, purger, migrerProductionEnCours,
+  grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks, supprimerBdc, purger, migrerProductionEnCours, donneesPackingList,
   fournisseurCode, genererReference,
   journalExt: journal, // utilisé par ./mails
 };

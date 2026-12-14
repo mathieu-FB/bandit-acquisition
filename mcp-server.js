@@ -416,6 +416,11 @@ function register(app, { port, apiKey, db }) {
       async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/documents/generer/pl-invoice`, {}); return okw({ fichiers: r.fichiers, nb_lignes: r.nb_lignes, site: r.site, totaux: r.totaux, commandes: r.commandes, manques: r.manques }, `BDC #${id} PL+invoice : ${r.fichiers.length} classeur(s), ${r.nb_lignes} lignes`); },
       { write: true });
 
+    tool('stock_bdc_packing_list_extraire', 'Lit avec Claude les packing lists fournisseur déposées dans le dossier (PDF, Excel ou image) et renvoie par SKU : cartons, pcs/carton, poids brut/net carton, dimensions, HS code, origine (+ lignes non rapprochées). Résultat en cache par document ; force:true relit. Les champs vides du référentiel sont complétés. Utilisé automatiquement par la génération PL+invoice et carton marks.',
+      { id: z.number().int(), force: z.boolean().optional() },
+      async ({ id, force }) => okw(await post(`/api/stock/bdc/${id}/packing-list/extraire`, {}, { force: force ? '1' : undefined }), `BDC #${id} packing list lue`),
+      { write: true });
+
     tool('stock_bdc_generer_carton_marks', 'Génère les carton marks depuis le template Word : un document par SKU de la commande, une page par carton (CARTON No. i / N), photo produit Shopify, code-barres EAN-13, CIP, qté par carton, poids net/brut, dimensions carton. Les documents générés précédemment sont remplacés ; stockés comme documents « carton_marks » (coche la tâche). Renvoie les SKU aux données manquantes (colisage, poids, dimensions carton, EAN-13, CIP, photo).',
       { id: z.number().int() },
       async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/documents/generer/carton-marks`, {}); return okw({ fichiers: r.fichiers, nb_documents: r.nb_documents, pages: r.pages, manques: r.manques }, `BDC #${id} carton marks : ${r.nb_documents} document(s), ${r.pages} page(s)`); },

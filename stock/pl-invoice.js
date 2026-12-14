@@ -58,7 +58,10 @@ function enrich(l, ref, noteManque) {
   if (!desc) noteManque(l.sku, 'désignation');
   if (!r.hs_code_10 && !r.hs_code_6) noteManque(l.sku, 'HS code');
   if (!r.pays_fabrication) noteManque(l.sku, 'origine');
-  const colisage = Number(r.colisage) > 1 ? Number(r.colisage) : null;
+  // Nombre de cartons annoncé par le fournisseur (packing list extraite) : prioritaire sur le calcul qté / colisage.
+  const cartonsFourn = Number(r.cartons_fournisseur) > 0 ? Math.ceil(Number(r.cartons_fournisseur)) : null;
+  let colisage = Number(r.colisage) > 1 ? Number(r.colisage) : null;
+  if (!colisage && cartonsFourn && qty) colisage = Math.ceil(qty / cartonsFourn);
   if (!colisage) noteManque(l.sku, 'colisage');
   const cartonGross = r.carton_poids_brut != null ? Number(r.carton_poids_brut) : (r.poids_brut != null && colisage ? r3(r.poids_brut * colisage) : null);
   if (cartonGross == null) noteManque(l.sku, 'poids brut carton');
@@ -66,7 +69,7 @@ function enrich(l, ref, noteManque) {
   if (dims.some(v => v == null)) noteManque(l.sku, 'dimensions carton');
   return {
     sku: l.sku, qty, desc, hs: r.hs_code_10 || r.hs_code_6 || '', origin: r.pays_fabrication || '', ean: r.ean_13 || r.ean_12 || '',
-    colisage, cartons: colisage ? Math.ceil(qty / colisage) : null, cartonGross, dims,
+    colisage, cartons: cartonsFourn || (colisage ? Math.ceil(qty / colisage) : null), cartonGross, dims,
     unit: l.pa_unitaire != null ? Number(l.pa_unitaire) : null, devise: l.devise || null,
   };
 }
@@ -97,7 +100,7 @@ async function build({ commandes, getRef, params = {}, date = new Date() }) {
   for (const { fournisseur: f, commandes: cs } of parFournisseur.values()) {
     const refs = cs.map(c => refOf(c.bdc));
     const rows = [];
-    for (const c of cs) for (const l of c.lignes) { const e = enrich(l, getRef(l.sku), noteManque); if (e.qty > 0) rows.push({ ...e, po: refOf(c.bdc), devise: e.devise || c.bdc.devise || f.devise || 'EUR' }); }
+    for (const c of cs) for (const l of c.lignes) { const e = enrich(l, getRef(l.sku, c.bdc.id), noteManque); if (e.qty > 0) rows.push({ ...e, po: refOf(c.bdc), devise: e.devise || c.bdc.devise || f.devise || 'EUR' }); }
     if (!rows.length) continue;
     const n = rows.length;
 
@@ -141,7 +144,8 @@ async function build({ commandes, getRef, params = {}, date = new Date() }) {
       const totalGross = x.cartons && x.cartonGross != null ? r3(x.cartonGross * x.cartons) : null;
       const volume = x.cartons && x.dims.every(v => v != null) ? r3(x.cartons * x.dims[0] * x.dims[1] * x.dims[2] / 1e6) : null;
       // Formules du template réécrites par ligne (avec valeur en cache pour les aperçus sans recalcul)
-      row.getCell(6).value = x.colisage ? { formula: `IF(OR(A${r}="",E${r}=""),"",A${r}*E${r})`, result: x.cartons * x.colisage } : x.qty; // F Quantity
+      const exact = x.colisage && x.cartons && x.cartons * x.colisage === x.qty; // sinon (dernier carton incomplet) la quantité est écrite en valeur
+      row.getCell(6).value = exact ? { formula: `IF(OR(A${r}="",E${r}=""),"",A${r}*E${r})`, result: x.qty } : x.qty; // F Quantity
       row.getCell(7).value = x.cartonGross;                               // G  Unit gross weight (carton)
       row.getCell(8).value = x.cartons ? { formula: `IF(G${r}="","",G${r}*A${r})`, result: totalGross ?? '' } : (x.cartonGross != null ? x.cartonGross : null); // H Total gross
       [9, 10, 11].forEach((c, k) => { row.getCell(c).value = x.dims[k]; }); // I J K  L × W × H (cm)
@@ -149,7 +153,7 @@ async function build({ commandes, getRef, params = {}, date = new Date() }) {
       row.getCell(14).value = '';                                         // N  Multi réf (cartons mono-SKU)
       row.getCell(15).value = site.code === 'LEMPDES' ? x.qty : null;     // O  Lempdes
       row.getCell(16).value = site.code === 'DOMLOUP' ? x.qty : null;     // P  Domloup
-      sums.E += x.colisage || 0; sums.F += x.colisage ? x.cartons * x.colisage : x.qty; sums.G += x.cartonGross || 0; sums.H += totalGross || (x.cartons ? 0 : (x.cartonGross || 0)); sums.L += volume || 0;
+      sums.E += x.colisage || 0; sums.F += x.qty; sums.G += x.cartonGross || 0; sums.H += totalGross || (x.cartons ? 0 : (x.cartonGross || 0)); sums.L += volume || 0;
       sums.O += site.code === 'LEMPDES' ? x.qty : 0; sums.P += site.code === 'DOMLOUP' ? x.qty : 0;
       qtyTot += x.qty; cartons += x.cartons || 0; gross += totalGross || 0;
     });

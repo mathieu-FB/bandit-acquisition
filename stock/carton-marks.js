@@ -94,10 +94,12 @@ const fmtCm = (v) => (v == null ? 'XX' : String(Math.round(v * 10) / 10).replace
 async function build({ ligne, ref = {}, reference, photo = null }) {
   const manques = [];
   const qty = Math.max(0, Number(ligne.qte_commandee || 0) - Number(ligne.qte_annulee_fournisseur || 0));
-  const colisage = Number(ref.colisage) > 1 ? Number(ref.colisage) : null;
+  const cartonsFourn = Number(ref.cartons_fournisseur) > 0 ? Math.ceil(Number(ref.cartons_fournisseur)) : null; // packing list fournisseur
+  let colisage = Number(ref.colisage) > 1 ? Number(ref.colisage) : null;
+  if (!colisage && cartonsFourn && qty) colisage = Math.ceil(qty / cartonsFourn);
   if (!colisage) manques.push('colisage');
-  const cartons = colisage ? Math.ceil(qty / colisage) : null;
-  const net = ref.poids_net != null && colisage ? ref.poids_net * colisage : null;
+  const cartons = cartonsFourn || (colisage ? Math.ceil(qty / colisage) : null);
+  const net = ref.carton_poids_net != null ? Number(ref.carton_poids_net) : (ref.poids_net != null && colisage ? ref.poids_net * colisage : null);
   const gross = ref.carton_poids_brut != null ? Number(ref.carton_poids_brut) : (ref.poids_brut != null && colisage ? ref.poids_brut * colisage : null);
   if (net == null) manques.push('poids net');
   if (gross == null) manques.push('poids brut carton');
