@@ -101,11 +101,16 @@ function register(app, h) {
     const valid = orders.filter(o => o.financial_status !== 'voided' && hasTag(o.tags, 'b2b'));
     let ca = 0, cogs = 0, units = 0, unitsCosted = 0;
     const daily = {};
+    const excluded = [];
+    let nbOrders = 0;
     for (const o of valid) {
       const day = toParisDate(o.created_at);
       if (day < start || day > end) continue;
       const net = orderNetSalesHT(o);
-      ca += net;
+      // Commandes à 0 € (transferts de stock vers Amazon, gratuités Faire…) : pas une vente B2B → ni CA ni coût produit
+      // (même règle que l'onglet B2B / détail Shopify).
+      if (net <= 0) { excluded.push({ name: o.name, client: (o.billing_address && o.billing_address.company) || null, units: (o.line_items || []).reduce((s, l) => s + (l.quantity || 0), 0) }); continue; }
+      ca += net; nbOrders++;
       daily[day] = (daily[day] || 0) + net;
       for (const li of o.line_items || []) {
         const qty = li.quantity || 0;
@@ -125,7 +130,7 @@ function register(app, h) {
     const ship = ca * params.b2b_ship_pct / 100;
     const contribution = ca - cogs - ship;
     return {
-      scope: 'b2b', start, end, ca, deals: valid.length, cogs, cogs_ratio: cogsRatio, coverage,
+      scope: 'b2b', start, end, ca, deals: nbOrders, excluded_zero: excluded, cogs, cogs_ratio: cogsRatio, coverage,
       ship_cost: ship, ship_pct: params.b2b_ship_pct,
       gross_margin: ca - cogs, gross_margin_pct: ca > 0 ? (ca - cogs) / ca * 100 : 0,
       contribution, contribution_pct: ca > 0 ? contribution / ca * 100 : 0, target_pct: params.b2b_target_pct,
