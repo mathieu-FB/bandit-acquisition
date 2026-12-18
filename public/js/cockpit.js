@@ -183,7 +183,7 @@
       $('ckCmdCount').textContent = String(cmd.length);
       $('ckCmdCount').className = 'ck-badge ' + (cmd.some(c => c.severite === 2) ? 'off-track' : cmd.some(c => c.severite === 1) ? 'warn' : '');
       cmdBox.innerHTML = cmd.length ? `<table class="ck-cmd"><thead><tr><th>Commande</th><th>Phase</th><th>Prochaine action</th><th>Bloquant</th><th>ETA</th></tr></thead><tbody>${cmd.map(c => `<tr class="sev${c.severite}">
-        <td><a href="/stock.html#bdc/${c.id}"><b>${esc(c.reference || c.numero)}</b></a><small>${esc(c.fournisseur_nom || '')}${c.montant_total ? ' · ' + eurK(c.montant_total) : ''}</small></td>
+        <td><a href="/stock.html#bdc/${c.id}"><b>${esc(c.reference || c.numero)}</b></a><small>${esc(c.fournisseur_nom || '')}${c.montant_total ? ' · ' + eurK(c.montant_eur ?? c.montant_total) : ''}</small></td>
         <td><span class="ck-cmd-phase p${c.phase_index}">${esc(c.phase_label)}</span><small>${c.jours_dans_phase != null ? c.jours_dans_phase + ' j' : ''}</small></td>
         <td>${esc(c.prochaine_action || '—')}</td>
         <td>${c.bloquants.length ? c.bloquants.map(b => `<span class="ck-cmd-chip ${esc(b.level)}">${esc(b.message)}</span>`).join('') : '<span class="muted">—</span>'}</td>

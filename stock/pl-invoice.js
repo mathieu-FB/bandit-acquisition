@@ -103,7 +103,7 @@ async function build({ commandes, getRef, params = {}, date = new Date() }) {
   for (const { fournisseur: f, commandes: cs } of parFournisseur.values()) {
     const refs = cs.map(c => refOf(c.bdc));
     const rows = [];
-    for (const c of cs) for (const l of c.lignes) { const e = enrich(l, getRef(l.sku, c.bdc.id), noteManque); if (e.qty > 0) rows.push({ ...e, po: refOf(c.bdc), devise: e.devise || c.bdc.devise || f.devise || 'EUR' }); }
+    for (const c of cs) for (const l of c.lignes) { const e = enrich(l, getRef(l.sku, c.bdc.id), noteManque); if (e.qty > 0) rows.push({ ...e, po: refOf(c.bdc), devise: c.bdc.devise || e.devise || f.devise || 'EUR' }); } // devise de la commande (prix saisis dans cette devise)
     if (!rows.length) continue;
     const n = rows.length;
 

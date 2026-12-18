@@ -26,6 +26,7 @@ const mails = require('./mails'); // modèles de mails, relances, digest (charge
 const plInvoice = require('./pl-invoice');
 const cartonMarks = require('./carton-marks');
 const extraction = require('./extraction'); // lecture IA des packing lists fournisseur
+const fx = require('./fx'); // devises € / $ et taux BCE
 
 const TYPES ={ stock: 'Stock VS', distributeur: 'Drop-ship distributeur' };
 const isDistrib = (b) => (b.type_commande || 'stock') === 'distributeur';
@@ -106,7 +107,8 @@ const SLA_DEFAULTS = {
 };
 const INFO_FIELDS = ['mode_transport', 'transport_infos', 'etd', 'date_eta', 'numero_reception_vs', 'commande_distributeur_id', 'date_fin_production_prevue',
   'acompte_montant', 'acompte_date', 'complement_montant', 'complement_date', 'complement_echeance', 'date_demande_devis', 'drive_url', 'notes',
-  'type_commande', 'distributeur_nom', 'distributeur_numero', 'distributeur_date_livraison'];
+  'type_commande', 'distributeur_nom', 'distributeur_numero', 'distributeur_date_livraison',
+  'taux_change', 'acompte_montant_eur', 'complement_montant_eur'];
 const DATE_FIELDS = new Set(['etd', 'date_eta', 'acompte_date', 'complement_date', 'complement_echeance', 'date_demande_devis', 'distributeur_date_livraison', 'date_fin_production_prevue']);
 const MAX_DOC_BYTES = 20 * 1024 * 1024;
 const ALLOWED_MIME = /^(application\/pdf|image\/(png|jpeg|jpg|webp|heic)|application\/vnd\.openxmlformats-officedocument\.(spreadsheetml\.sheet|wordprocessingml\.document)|application\/vnd\.ms-excel|application\/msword|text\/csv)$/;
@@ -130,6 +132,8 @@ function init({ docsDir: dir }) {
     'etd INTEGER', 'numero_reception_vs TEXT', 'commande_distributeur_id INTEGER', 'acompte_montant REAL', 'acompte_date INTEGER',
     'complement_montant REAL', 'complement_date INTEGER', 'complement_echeance INTEGER', 'date_demande_devis INTEGER', 'archived_at INTEGER', 'drive_url TEXT', 'drive_folder_id TEXT',
     'type_commande TEXT', 'distributeur_nom TEXT', 'distributeur_numero TEXT', 'distributeur_date_livraison INTEGER', 'transport_bdc_id INTEGER', 'date_fin_production_prevue INTEGER',
+    // Devise : taux = € pour 1 unité de la devise de la commande ; montants réellement débités en € (taux réel payé)
+    'taux_change REAL', 'taux_source TEXT', 'taux_date TEXT', 'taux_fige INTEGER', 'acompte_montant_eur REAL', 'complement_montant_eur REAL',
   ].forEach(col => safeAlter(`ALTER TABLE stock_bdc ADD COLUMN ${col}`));
   safeAlter(`ALTER TABLE stock_fournisseurs ADD COLUMN code TEXT`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_bdc_reference ON stock_bdc(reference)`);
@@ -253,6 +257,18 @@ const labelOf = (t, bdc) => typeof t.label === 'function' ? t.label(bdc) : t.lab
 
 // Aligne la phase stockée avec le statut (ex. réception saisie par l'écran
 // existant → phase "reception") et initialise les BDC antérieurs au suivi.
+// Devises : lignes alignées sur la devise de la commande ; taux BCE posé sur les commandes en devise
+// qui n'en ont pas (figé si la commande est déjà validée). Idempotent, lancé au démarrage.
+async function migrerDevises() {
+  db.exec(`UPDATE stock_bdc SET devise = 'EUR' WHERE devise IS NULL OR UPPER(devise) NOT IN ('EUR', 'USD')`);
+  db.exec(`UPDATE stock_bdc_lignes SET devise = (SELECT b.devise FROM stock_bdc b WHERE b.id = stock_bdc_lignes.bdc_id) WHERE devise IS NULL OR devise != (SELECT b.devise FROM stock_bdc b WHERE b.id = stock_bdc_lignes.bdc_id)`);
+  const sans = db.prepare(`SELECT id, phase FROM stock_bdc WHERE devise = 'USD' AND (taux_change IS NULL OR taux_change <= 0) AND statut != 'annule'`).all();
+  for (const r of sans) {
+    try { await appliquerTauxBce(r.id); if ((r.phase || 'validation') !== 'validation') updateBdc(r.id, { taux_fige: 1 }); } catch (e) { console.error('[Devise] taux BCE BDC #' + r.id + ':', e.message); }
+  }
+  return sans.length;
+}
+
 // Migration unique (10/12/2026) : la phase « Production en cours » a été insérée avant « Production terminée ».
 // Les commandes déjà en « production » sans confirmation de fin de production y sont ramenées.
 function migrerProductionEnCours() {
@@ -317,15 +333,70 @@ function tacheEffective(t, ctx) {
 // ------------------------------------------------------------
 // Lecture
 // ------------------------------------------------------------
+// ---------- Devise de la commande ----------
+// Taux = € pour 1 unité de devise. Source : bce (taux du jour, figé à la validation), manuel, ou paiement
+// (taux réel tiré des montants débités en € de l'acompte / du complément, prioritaire dès qu'il existe).
+function deviseInfo(bdc) {
+  const code = fx.normDevise(bdc.devise) || 'EUR';
+  const t = fx.tauxCommande(bdc);
+  return {
+    code, symbole: fx.DEVISES[code].symbole, taux: t.taux, taux_source: t.source, taux_reel: t.reel,
+    taux_commande: code === 'EUR' ? 1 : (bdc.taux_change || null), taux_commande_source: code === 'EUR' ? 'fixe' : (bdc.taux_source || null), taux_date: bdc.taux_date || null, taux_fige: !!bdc.taux_fige,
+    montant: bdc.montant_total, montant_eur: fx.versEur(bdc.montant_total, t.taux),
+    acompte_eur: bdc.acompte_montant_eur ?? null, complement_eur: bdc.complement_montant_eur ?? null,
+    modifiable: (bdc.phase || 'validation') === 'validation', // la devise se choisit avant validation
+  };
+}
+// Met le taux BCE du jour sur une commande en devise étrangère (sauf taux figé ou saisi à la main, sauf force).
+async function appliquerTauxBce(id, { force = false } = {}) {
+  const b = loadBdc(id);
+  const code = fx.normDevise(b.devise) || 'EUR';
+  if (code === 'EUR') { if (b.taux_change !== 1) updateBdc(id, { taux_change: 1, taux_source: 'fixe', taux_date: null }); return getSuivi(id); }
+  if (!force && (b.taux_fige || b.taux_source === 'manuel') && b.taux_change > 0) return getSuivi(id);
+  const t = await fx.tauxBce(code, { force });
+  if (!t) { if (force) throw new Error(`taux BCE ${code} indisponible : saisis le taux à la main`); return getSuivi(id); }
+  if (t.taux !== b.taux_change || b.taux_source !== 'bce') {
+    updateBdc(id, { taux_change: t.taux, taux_source: 'bce', taux_date: t.date });
+    journal(id, 'devise', `Taux BCE appliqué : 1 ${fx.DEVISES[code].symbole} = ${t.taux.toFixed(4).replace('.', ',')} € (BCE du ${t.date || '?'})${t.stale ? ' — dernier taux connu' : ''}`, { taux: t.taux, date: t.date });
+  }
+  return getSuivi(id);
+}
+// Change la devise d'une commande non validée ; convertir:true convertit les prix des lignes au taux BCE.
+async function setDevise(id, devise, { convertir = false } = {}) {
+  const b = loadBdc(id);
+  const to = fx.normDevise(devise);
+  if (!to) throw new Error('devise : EUR ou USD');
+  const from = fx.normDevise(b.devise) || 'EUR';
+  if (to === from) return appliquerTauxBce(id);
+  if ((b.phase || 'validation') !== 'validation') throw new Error('devise figée : la commande est déjà validée');
+  const tFrom = from === 'EUR' ? 1 : (b.taux_change || (await fx.tauxBce(from) || {}).taux);
+  const tTo = to === 'EUR' ? { taux: 1, date: null } : await fx.tauxBce(to);
+  if (convertir && (!tFrom || !tTo)) throw new Error('taux BCE indisponible : conversion impossible (change la devise sans convertir, puis saisis les prix)');
+  // Mise à jour en place (garde les ajustements par ligne : ETA, quantités annulées…)
+  const upd = db.prepare(`UPDATE stock_bdc_lignes SET devise = ?, pa_unitaire = ? WHERE id = ?`);
+  db.transaction(() => {
+    for (const l of stockDb.getBdcLignes(id)) upd.run(to, convertir && l.pa_unitaire != null ? Math.round(l.pa_unitaire * tFrom / tTo.taux * 10000) / 10000 : l.pa_unitaire, l.id);
+    db.prepare(`UPDATE stock_bdc SET devise = ?, montant_total = (SELECT COALESCE(SUM(qte_commandee * COALESCE(pa_unitaire, 0)), 0) FROM stock_bdc_lignes WHERE bdc_id = ?) WHERE id = ?`).run(to, id, id);
+  })();
+  updateBdc(id, to === 'EUR' ? { taux_change: 1, taux_source: 'fixe', taux_date: null } : { taux_change: tTo ? tTo.taux : null, taux_source: tTo ? 'bce' : null, taux_date: tTo ? tTo.date : null });
+  journal(id, 'devise', `Devise ${from} → ${to}${convertir ? ` — prix convertis (1 ${fx.DEVISES[from].symbole} = ${(tFrom / tTo.taux).toFixed(4).replace('.', ',')} ${fx.DEVISES[to].symbole})` : ' — prix conservés tels quels'}`, { from, to, convertir });
+  return getSuivi(id);
+}
+
+// Prix de la commande (dans sa devise) comparés au prix de référence du référentiel (en €),
+// converti dans la devise de la commande au taux de la commande.
 function verifierPrix(bdc) {
   const seuil = sla('suivi_ecart_prix_pct');
+  const devise = fx.normDevise(bdc.devise) || 'EUR';
+  const { taux } = fx.tauxCommande(bdc);
   const lignes = stockDb.getBdcLignes(bdc.id).map(l => {
     const ref = stockDb.getReferentielSku(l.sku) || {};
-    const refPrix = ref.pa_vs || ref.pa_dernier || null;
-    const ecart = refPrix && l.pa_unitaire != null ? (l.pa_unitaire - refPrix) / refPrix * 100 : null;
-    return { ...l, nom_court: ref.nom_court || null, prix_reference: refPrix, source_prix: ref.pa_vs ? 'pa_vs' : (ref.pa_dernier ? 'pa_dernier' : null), ecart_pct: ecart != null ? Number(ecart.toFixed(1)) : null, alerte: ecart != null && Math.abs(ecart) > seuil };
+    const refEur = ref.pa_vs || ref.pa_dernier || null;
+    const refDev = refEur == null ? null : devise === 'EUR' ? refEur : (taux ? Math.round(refEur / taux * 10000) / 10000 : null);
+    const ecart = refDev && l.pa_unitaire != null ? (l.pa_unitaire - refDev) / refDev * 100 : null;
+    return { ...l, devise, nom_court: ref.nom_court || null, prix_reference: refDev, prix_reference_eur: refEur, pa_unitaire_eur: fx.versEur(l.pa_unitaire, taux), source_prix: ref.pa_vs ? 'pa_vs' : (ref.pa_dernier ? 'pa_dernier' : null), ecart_pct: ecart != null ? Number(ecart.toFixed(1)) : null, alerte: ecart != null && Math.abs(ecart) > seuil };
   });
-  return { seuil_pct: seuil, lignes, nb_alertes: lignes.filter(l => l.alerte).length, nb_sans_reference: lignes.filter(l => l.prix_reference == null).length };
+  return { seuil_pct: seuil, devise, taux, sans_taux: devise !== 'EUR' && !taux, lignes, nb_alertes: lignes.filter(l => l.alerte).length, nb_sans_reference: lignes.filter(l => l.prix_reference_eur == null).length };
 }
 
 function computeBloquants(bdc, tb, phases, docsByTypeShip, lastActivityTs) {
@@ -419,6 +490,7 @@ function getSuivi(id, { journalLimit = 50 } = {}) {
     contacts,
     journal: st.journal.all(id, journalLimit).map(j => ({ ...j, meta: j.meta ? JSON.parse(j.meta) : null })),
     prix,
+    devise: deviseInfo(bdc),
     dates: { validation: toDay(bdc.date_validation), fin_production: toDay(bdc.date_fin_production_prevue), demande_devis: toDay(tb.date_demande_devis), etd: toDay(tb.etd), eta: toDay(tb.date_eta), reception: toDay(bdc.date_reception_reelle), complement_echeance: toDay(bdc.complement_echeance), archive: toDay(bdc.archived_at), distributeur_livraison: toDay(bdc.distributeur_date_livraison) },
     drive: {
       connected: drive.isConnected(), folder_url: bdc.drive_url || null, folder_id: bdc.drive_folder_id || null,
@@ -449,7 +521,7 @@ function listSuivi({ includeArchived = false } = {}) {
       statut: bdc.statut, phase: bdc.phase, phase_label: s.phase_label, phase_index: PHASE_INDEX[bdc.phase], jours_dans_phase: s.jours_dans_phase,
       prochaine_action: s.prochaine_action ? s.prochaine_action.label : null, prochaine_action_code: s.prochaine_action ? s.prochaine_action.code : null,
       bloquants: s.bloquants, severite: sev, progression: s.progression,
-      montant_total: bdc.montant_total, devise: bdc.devise, eta: s.dates.eta, complement_echeance: s.dates.complement_echeance, fin_production: s.dates.fin_production,
+      montant_total: bdc.montant_total, devise: s.devise.code, montant_eur: s.devise.montant_eur, taux: s.devise.taux, eta: s.dates.eta, complement_echeance: s.dates.complement_echeance, fin_production: s.dates.fin_production,
       nb_documents: s.documents.length, prix_alertes: s.prix.nb_alertes, has_notes: !!(bdc.notes && bdc.notes.trim()),
       transport_role: s.transport.role, transport_leader: s.transport.leader ? s.transport.leader.reference : null, transport_suiveuses: s.transport.suiveuses.length,
     });
@@ -589,11 +661,13 @@ function setInfos(id, patch) {
     if (DATE_FIELDS.has(k)) v = toMs(v);
     else if (k === 'mode_transport' && v != null && v !== '' && !['avion', 'mer'].includes(v)) throw new Error('mode_transport : avion ou mer');
     else if (k === 'type_commande') { if (!TYPES[v]) throw new Error('type_commande : stock ou distributeur'); }
-    else if (['acompte_montant', 'complement_montant'].includes(k)) v = v === '' || v == null ? null : Number(v);
+    else if (['acompte_montant', 'complement_montant', 'acompte_montant_eur', 'complement_montant_eur'].includes(k)) v = v === '' || v == null ? null : Number(v);
+    else if (k === 'taux_change') { v = v === '' || v == null ? null : Number(String(v).replace(',', '.')); if (v != null && !(v > 0 && v < 1000)) throw new Error('taux de change invalide (nombre d\'€ pour 1 unité de devise)'); }
     else if (k === 'commande_distributeur_id') v = v === '' || v == null ? null : Number(v);
     else v = v === '' ? null : v;
     (leader && SHIPMENT_FIELDS.has(k) ? shipPatch : own)[k] = v;
   }
+  if ('taux_change' in own && own.taux_change != null) { own.taux_source = 'manuel'; own.taux_date = new Date().toISOString().slice(0, 10); }
   const apply = (target, upd, viaFollower) => {
     const changes = [];
     const real = {};
@@ -640,10 +714,15 @@ function valider(id, { force = false } = {}) {
   const prix = s.phases[0].taches.find(t => t.code === 'prix_verifies');
   if (!force && prix.statut === 'todo') throw new Error('vérifie les prix avant de valider (ou force:true)');
   if (!stockDb.getBdcLignes(id).length) throw new Error('aucune ligne sur la commande');
+  if (s.devise.code !== 'EUR' && !s.devise.taux) throw new Error(`taux de change ${s.devise.code} inconnu : renseigne-le (Transport & paiements) avant de valider`);
   const reference = s.bdc.reference || genererReference(s.bdc);
   updateBdc(id, { reference, date_validation: now(), phase: 'acompte', phase_since: now() });
   stockDb.updateBdcMeta(id, { statut: 'confirme' });
   journal(id, 'validation', `Commande validée — référence ${reference}`, { reference, force });
+  if (s.devise.code !== 'EUR') {
+    updateBdc(id, { taux_fige: 1 });
+    journal(id, 'devise', `Taux figé à la validation : 1 ${s.devise.symbole} = ${Number(s.devise.taux_commande || s.devise.taux).toFixed(4).replace('.', ',')} €`, { taux: s.devise.taux_commande || s.devise.taux });
+  }
   avancerSiComplete(id);
   drive.syncBdcSoon(id); // crée le dossier Drive (si connecté) sans bloquer la réponse
   return getSuivi(id);
@@ -856,6 +935,7 @@ module.exports = {
   init, PHASES, DOC_TYPES, SLA_DEFAULTS, INFO_FIELDS, TYPES,
   getSuivi, listSuivi, cockpitBlock, verifierPrix,
   setTache, addDocument, getDocumentFile, deleteDocument, setInfos, setContacts, valider, archiver,
+  appliquerTauxBce, setDevise, migrerDevises,
   grouperTransport, degrouperTransport, genererPlInvoice, genererCartonMarks, supprimerBdc, purger, migrerProductionEnCours, donneesPackingList,
   fournisseurCode, genererReference,
   journalExt: journal, // utilisé par ./mails

@@ -207,6 +207,11 @@
 .sv-chip .sv-relance { margin-left: 8px; font-weight: 800; color: var(--charbon); text-decoration: underline; white-space: nowrap; }
 .sv-chip .sv-relance.done { font-weight: 400; text-decoration: none; color: var(--text-secondary); }
 
+/* ---- Devise & taux ---- */
+.sv-taux-info { grid-column: 1 / -1; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+.sv-taux-info a { color: var(--charbon); font-weight: 700; }
+.sv-devise-note { margin: 0 0 8px; }
+
 /* ---- Drive ---- */
 .sv-cloud { font-size: 12px; line-height: 1; text-decoration: none; padding: 0 2px; }
 .sv-cloud.ok { color: var(--green); }

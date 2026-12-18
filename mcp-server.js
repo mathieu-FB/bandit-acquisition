@@ -384,11 +384,24 @@ function register(app, { port, apiKey, db }) {
     tool('stock_bdc_infos_set', 'Renseigne les infos de suivi : type_commande (stock = réception VS | distributeur = drop-ship ELVETIS, jamais via VS), distributeur_nom/distributeur_numero/distributeur_date_livraison, mode_transport (avion|mer), transport_infos, etd, date_eta (date théorique de réception), numero_reception_vs, acompte_montant/acompte_date, complement_montant/complement_date, complement_echeance, date_demande_devis, drive_url, notes. Dates YYYY-MM-DD. Les champs transport (etd, date_eta, numero_reception_vs, transport_infos) sont partagés au niveau de l\'expédition groupée si la commande en fait partie.',
       { id: z.number().int(), type_commande: z.enum(['stock', 'distributeur']).optional(), distributeur_nom: z.string().nullable().optional(), distributeur_numero: z.string().nullable().optional(), distributeur_date_livraison: z.string().nullable().optional(),
         date_fin_production_prevue: z.string().nullable().optional().describe('Fin de production annoncée par le fournisseur (phase Production en cours)'),
+        taux_change: z.number().nullable().optional().describe('Taux de la commande : nombre d\'€ pour 1 unité de sa devise (ex. 0.93 pour 1 $). Saisi à la main : n\'est plus remplacé par le taux BCE'),
+        acompte_montant_eur: z.number().nullable().optional().describe('Montant réellement débité en € pour l\'acompte (commande en $) → taux réel payé'),
+        complement_montant_eur: z.number().nullable().optional().describe('Montant réellement débité en € pour le complément (commande en $)'),
         mode_transport: z.enum(['avion', 'mer']).nullable().optional(), transport_infos: z.string().nullable().optional(), etd: z.string().nullable().optional(), date_eta: z.string().nullable().optional(),
         numero_reception_vs: z.string().nullable().optional(), commande_distributeur_id: z.number().int().nullable().optional(), acompte_montant: z.number().nullable().optional(), acompte_date: z.string().nullable().optional(),
         complement_montant: z.number().nullable().optional(), complement_date: z.string().nullable().optional(), complement_echeance: z.string().nullable().optional(), date_demande_devis: z.string().nullable().optional(), drive_url: z.string().nullable().optional(),
         notes: z.string().nullable().optional().describe('Notes libres sur la commande (remplace le texte existant)') },
       async ({ id, ...rest }) => { const body = compact(rest); const r = await put(`/api/stock/bdc/${id}/infos`, body); return okw({ phase: r.phase, dates: r.dates, prochaine_action: r.prochaine_action }, `BDC #${id} infos ${Object.keys(body).join(',')}`); },
+      { write: true });
+
+    tool('stock_bdc_devise_set', 'Change la devise d\'une commande NON validée (EUR ou USD). convertir:true convertit les prix des lignes au taux BCE du jour ; sinon les montants sont gardés tels quels (seule l\'unité change). Le taux BCE est posé sur la commande, puis figé à la validation. Les montants (prix, acompte, complément) se saisissent ensuite dans cette devise.',
+      { id: z.number().int(), devise: z.enum(['EUR', 'USD']), convertir: z.boolean().optional() },
+      async ({ id, devise, convertir }) => { const r = await put(`/api/stock/bdc/${id}/devise`, { devise, convertir: !!convertir }); return okw({ devise: r.devise, montant_total: r.bdc.montant_total, prix: { nb_alertes: r.prix.nb_alertes } }, `BDC #${id} devise → ${devise}${convertir ? ' (prix convertis)' : ''}`); },
+      { write: true });
+
+    tool('stock_bdc_taux_bce', 'Applique le taux BCE du jour à une commande en $ (remplace un taux saisi à la main ou figé).',
+      { id: z.number().int() },
+      async ({ id }) => { const r = await post(`/api/stock/bdc/${id}/taux/bce`, {}); return okw({ devise: r.devise }, `BDC #${id} taux BCE appliqué`); },
       { write: true });
 
     tool('stock_bdc_contacts_set', 'Remplace les contacts d\'une commande (role transitaire|fournisseur|entrepot).',

@@ -34,6 +34,8 @@ stockSuivi.init({ docsDir: path.join(DATA_DIR, 'bdc-docs') });
 const stockDrive = require('./stock/drive');
 const stockMails = require('./stock/mails');
 const stockB2bDrafts = require('./stock/b2b-drafts');
+const stockFx = require('./stock/fx'); // devises € / $ des commandes fournisseurs, taux BCE
+setTimeout(() => stockSuivi.migrerDevises().then(n => n && console.log(`[Devise] taux BCE posé sur ${n} commande(s) en $`)).catch(e => console.error('[Devise] migration:', e.message)), 15 * 1000);
 stockB2bDrafts.init(); // sorties B2B depuis les drafts Shopify (colonnes source sur les commandes distributeur)
 stockDrive.init({
   db: cache.getDb(), publicUrl: process.env.PUBLIC_URL || '', authSecret: process.env.AUTH_SECRET || 'bandit',
@@ -6676,9 +6678,31 @@ app.get('/api/stock/bdc/:id/suivi', (req, res) => {
   if (!requireAdmin(req, res)) return;
   try { res.json(stockSuivi.getSuivi(Number(req.params.id))); } catch (err) { suiviErr(res, err); }
 });
-app.post('/api/stock/bdc/:id/valider', (req, res) => {
+app.post('/api/stock/bdc/:id/valider', async (req, res) => {
   if (!requireAdmin(req, res)) return;
-  try { res.json(stockSuivi.valider(Number(req.params.id), { force: !!(req.body && req.body.force) })); } catch (err) { suiviErr(res, err); }
+  try {
+    await stockSuivi.appliquerTauxBce(Number(req.params.id)); // taux du jour (sauf taux saisi à la main), figé par valider()
+    res.json(stockSuivi.valider(Number(req.params.id), { force: !!(req.body && req.body.force) }));
+  } catch (err) { suiviErr(res, err); }
+});
+// Devise de la commande (avant validation) : { devise: 'EUR'|'USD', convertir: bool }
+app.put('/api/stock/bdc/:id/devise', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(await stockSuivi.setDevise(Number(req.params.id), req.body && req.body.devise, { convertir: !!(req.body && req.body.convertir) })); } catch (err) { suiviErr(res, err); }
+});
+// Taux BCE du jour appliqué à la commande (remplace un taux saisi à la main ou figé : action explicite)
+app.post('/api/stock/bdc/:id/taux/bce', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try { res.json(await stockSuivi.appliquerTauxBce(Number(req.params.id), { force: true })); } catch (err) { suiviErr(res, err); }
+});
+// Taux BCE du jour pour une devise (formulaire de nouvelle commande)
+app.get('/api/stock/fx', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const devise = stockFx.normDevise(req.query.devise || 'USD');
+  if (!devise) return res.status(400).json({ error: 'devise : EUR ou USD' });
+  const t = await stockFx.tauxBce(devise);
+  if (!t) return res.status(502).json({ error: `taux BCE ${devise} indisponible` });
+  res.json({ devise, ...t, symbole: stockFx.DEVISES[devise].symbole });
 });
 app.post('/api/stock/bdc/:id/archiver', (req, res) => {
   if (!requireAdmin(req, res)) return;
@@ -7751,13 +7775,19 @@ app.get('/api/stock/bdc', (req, res) => {
 // et renvoie 404 BDC. Cette route est déplacée plus bas dans le fichier.
 
 // Création — { fournisseur_id, statut?, date_eta?, notes?, lignes: [{sku, qte_commandee, pa_unitaire?, devise?}] }
-app.post('/api/stock/bdc', express.json(), (req, res) => {
+app.post('/api/stock/bdc', express.json(), async (req, res) => {
   if (!requireAdmin(req, res)) return;
   try {
     const body = req.body || {};
     if (!body.fournisseur_id) return res.status(400).json({ error: 'fournisseur_id requis' });
     const fournisseur = stockDb.getFournisseurById(Number(body.fournisseur_id));
     if (!fournisseur) return res.status(400).json({ error: 'Fournisseur introuvable' });
+    // Devise de la commande (€ ou $) : choisie dans le formulaire, sinon celle du fournisseur. Toutes les lignes la suivent.
+    if (body.devise && !stockFx.normDevise(body.devise)) return res.status(400).json({ error: 'devise : EUR ou USD' });
+    const devise = stockFx.normDevise(body.devise) || stockFx.normDevise(fournisseur.devise) || 'EUR';
+    const tauxSaisi = Number(body.taux_change) > 0 ? Number(body.taux_change) : null;
+    const tBce = devise === 'EUR' ? { taux: 1 } : (tauxSaisi ? null : await stockFx.tauxBce(devise));
+    const taux = devise === 'EUR' ? 1 : (tauxSaisi || (tBce && tBce.taux) || null);
     if (!Array.isArray(body.lignes) || body.lignes.length === 0) {
       return res.status(400).json({ error: 'Au moins une ligne est requise' });
     }
@@ -7774,8 +7804,9 @@ app.post('/api/stock/bdc', express.json(), (req, res) => {
         sku,
         qte_commandee: qte,
         qte_recue: 0,
-        pa_unitaire: l.pa_unitaire != null ? Number(l.pa_unitaire) : (ref.pa_vs != null ? ref.pa_vs : null),
-        devise: l.devise || body.devise || fournisseur.devise || 'EUR',
+        // Prix absent : prix de référence (€) converti dans la devise de la commande
+        pa_unitaire: l.pa_unitaire != null ? Number(l.pa_unitaire) : stockFx.depuisEur(ref.pa_vs, taux),
+        devise,
       });
     }
     const created = stockDb.createBdc({
@@ -7786,9 +7817,13 @@ app.post('/api/stock/bdc', express.json(), (req, res) => {
       date_eta: body.date_eta ? new Date(body.date_eta).getTime() : null,
       date_reception_prevue: body.date_reception_prevue ? new Date(body.date_reception_prevue).getTime() : null,
       notes: body.notes || null,
-      devise: body.devise || fournisseur.devise || 'EUR',
+      devise,
       lignes,
     });
+    if (devise !== 'EUR') {
+      if (tauxSaisi) stockSuivi.setInfos(created.id, { taux_change: tauxSaisi });
+      else await stockSuivi.appliquerTauxBce(created.id);
+    }
     res.json({ ok: true, ...created, bdc: enrichBdc(stockDb.getBdc(created.id)) });
   } catch (err) {
     console.error('[Stock] BDC create error:', err.message);
@@ -7846,8 +7881,8 @@ app.put('/api/stock/bdc/:id/lignes', express.json(), (req, res) => {
         sku,
         qte_commandee: qte,
         qte_recue: Number(l.qte_recue) || 0,
-        pa_unitaire: l.pa_unitaire != null ? Number(l.pa_unitaire) : (ref.pa_vs != null ? ref.pa_vs : null),
-        devise: l.devise || existing.devise || 'EUR',
+        pa_unitaire: l.pa_unitaire != null ? Number(l.pa_unitaire) : stockFx.depuisEur(ref.pa_vs, (existing.devise || 'EUR') === 'EUR' ? 1 : existing.taux_change),
+        devise: existing.devise || 'EUR',
       });
     }
     stockDb.replaceBdcLignes(id, cleaned);
@@ -8024,7 +8059,7 @@ const BDC_XLSX_HEADERS = [
   { key: 'nom_court', label: 'Nom du produit' },
   { key: 'shopify_variant_title', label: 'Nom de la variante' },
   { key: 'qte_commandee', label: 'Qté à commander' },
-  { key: 'pa_unitaire', label: 'PA unitaire (€)' },
+  { key: 'pa_unitaire', label: 'PA unitaire (€)' }, // libellé remplacé par la devise de la commande à l'export d'un BDC
 ];
 
 // Template vide (colonnes uniquement + une ligne d'exemple commentée en gris ?)
@@ -8112,7 +8147,9 @@ app.get('/api/stock/bdc/:id/export-xlsx', (req, res) => {
       qte_commandee: l.qte_commandee,
       pa_unitaire: l.pa_unitaire,
     }));
-    const buffer = stockXlsxIo.rowsToBuffer(bdc.numero, BDC_XLSX_HEADERS, rows);
+    const devBdc = stockFx.normDevise(bdc.devise) || 'EUR';
+    const headers = BDC_XLSX_HEADERS.map(h => (h.key === 'pa_unitaire' ? { ...h, label: `PA unitaire (${stockFx.DEVISES[devBdc].symbole} ${devBdc})` } : h));
+    const buffer = stockXlsxIo.rowsToBuffer(bdc.numero, headers, rows);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${bdc.numero}.xlsx"`);
     res.send(buffer);
@@ -8390,6 +8427,7 @@ app.post('/api/stock/bdc/parse-xlsx', stockUpload.single('xlsx'), (req, res) => 
         sku,
         qte_commandee: qte,
         pa_unitaire: pa != null ? pa : (ref ? (ref.pa_vs != null ? ref.pa_vs : ref.pa_dernier) : null),
+        pa_depuis_referentiel: pa == null && !!ref, // prix de référence en € (à convertir si la commande est en $)
         ean_13: colEan >= 0 ? stockXlsxIo.toStr(r[colEan]) : (ref ? ref.ean_13 : null),
         nom_court: colNom >= 0 ? stockXlsxIo.toStr(r[colNom]) : (ref ? ref.nom_court : null),
         shopify_variant_title: colVariante >= 0 ? stockXlsxIo.toStr(r[colVariante]) : (ref ? ref.shopify_variant_title : null),

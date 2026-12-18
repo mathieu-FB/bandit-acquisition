@@ -195,6 +195,11 @@
               </select>
               <button class="action-btn" id="btnNewFournisseur">+ Nouveau fournisseur</button>
             </div>
+            <div style="margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+              <label style="display:inline-flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:13px;color:var(--charbon);">Devise de la commande
+                <select id="newBdcDevise"><option value="EUR">€ EUR</option><option value="USD">$ USD</option></select></label>
+              <span id="newBdcTauxInfo" style="font-size:12px;color:var(--muted);">Prix, acompte et complément se saisissent dans cette devise.</span>
+            </div>
             <div id="newFournisseurForm" hidden style="margin-top:16px;padding:16px;background:var(--paper);border:1px solid var(--border);">
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
                 <label>Nom (obligatoire) <input type="text" id="fournNom" placeholder="ex: Jacky"></label>
@@ -235,7 +240,7 @@
                   <th style="text-align:left;padding:8px;font-size:11px;text-transform:uppercase;color:var(--muted);">SKU</th>
                   <th style="text-align:left;padding:8px;font-size:11px;text-transform:uppercase;color:var(--muted);">Nom</th>
                   <th style="text-align:right;padding:8px;font-size:11px;text-transform:uppercase;color:var(--muted);">Qté</th>
-                  <th style="text-align:right;padding:8px;font-size:11px;text-transform:uppercase;color:var(--muted);">PA unitaire</th>
+                  <th style="text-align:right;padding:8px;font-size:11px;text-transform:uppercase;color:var(--muted);" id="newBdcPaHeader">PA unitaire (€)</th>
                   <th style="text-align:right;padding:8px;font-size:11px;text-transform:uppercase;color:var(--muted);">Total</th>
                   <th></th>
                 </tr>
@@ -504,6 +509,21 @@
     // Formatters
     const fmtInt = v => v == null ? '—' : new Intl.NumberFormat('fr-FR').format(Math.round(v));
     const fmtEur = v => v == null ? '—' : new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(v);
+    // Devises des commandes fournisseurs (€ / $) : montants affichés dans la devise de la commande.
+    const DEV_SYM = { EUR: '€', USD: '$' };
+    const fmtMoney = (v, dev) => v == null ? '—' : new Intl.NumberFormat('fr-FR', { style: 'currency', currency: DEV_SYM[dev] ? dev : 'EUR', maximumFractionDigits: 0 }).format(v);
+    const fmtMoney2 = (v, dev) => v == null ? '—' : new Intl.NumberFormat('fr-FR', { style: 'currency', currency: DEV_SYM[dev] ? dev : 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v);
+    const FX = { EUR: { taux: 1 } }; // devise → { taux (€ pour 1 unité), date } — taux BCE du jour
+    async function loadFx(dev) {
+      if (FX[dev]) return FX[dev];
+      try { const r = await fetch(`/api/stock/fx?devise=${dev}`, { credentials: 'same-origin' }); if (r.ok) FX[dev] = await r.json(); } catch (e) { /* hors ligne */ }
+      return FX[dev] || null;
+    }
+    loadFx('USD'); // préchargé : les pré-remplissages (prix de référence en €) sont convertis à la volée
+    let NEW_BDC_DEVISE = 'EUR';
+    // Prix de référence (€) → devise de la commande en cours de saisie
+    const eurToDev = (v) => { if (!v) return v || 0; if (NEW_BDC_DEVISE === 'EUR') return v; const t = FX[NEW_BDC_DEVISE]; return t && t.taux ? Math.round(v / t.taux * 10000) / 10000 : v; };
+    const convertDev = (v, from, to) => { if (!v || from === to) return v; const a = FX[from], b = FX[to]; if (!a || !b || !a.taux || !b.taux) return v; return Math.round(v * a.taux / b.taux * 10000) / 10000; };
     const fmtDate = iso => iso ? new Date(iso).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: '2-digit' }) : '—';
     const daysUntil = iso => {
       if (!iso) return null;
@@ -680,7 +700,7 @@
           sku: l.sku,
           nom_court: l.nom_court,
           qte_commandee: l.qte_commandee,
-          pa_unitaire: l.pa_unitaire || 0,
+          pa_unitaire: eurToDev(l.pa_unitaire || 0), // proposition moteur (€) → devise de la commande
         });
       }
       renderNewBdcLines();
@@ -1162,10 +1182,34 @@
       document.getElementById('btnCancelFournisseur').click();
     });
 
+    // Devise de la commande : proposée d'après le fournisseur, modifiable ; conversion des prix déjà saisis proposée.
+    async function setNewBdcDevise(to, { demander = true } = {}) {
+      to = DEV_SYM[to] ? to : 'EUR';
+      const from = NEW_BDC_DEVISE;
+      if (!FX[to]) await loadFx(to); // taux déjà préchargé → exécution synchrone (les pré-remplissages qui suivent sont convertis)
+      if (to !== from) {
+        const avecPrix = NEW_BDC_LINES.filter(l => l.pa_unitaire);
+        if (avecPrix.length && demander && (!FX[from] || !FX[to])) alert('Taux BCE indisponible : les prix sont gardés tels quels, vérifie-les.');
+        else if (avecPrix.length && (!demander || confirm(`Passer la commande de ${DEV_SYM[from]} en ${DEV_SYM[to]}.\n\nOK : convertir les ${avecPrix.length} prix au taux BCE du jour.\nAnnuler : garder les montants tels quels (ils sont déjà en ${DEV_SYM[to]}).`))) {
+          NEW_BDC_LINES.forEach(l => { l.pa_unitaire = convertDev(l.pa_unitaire, from, to); });
+        }
+      }
+      NEW_BDC_DEVISE = to;
+      document.getElementById('newBdcDevise').value = to;
+      document.getElementById('newBdcPaHeader').textContent = `PA unitaire (${DEV_SYM[to]})`;
+      const t = FX[to];
+      document.getElementById('newBdcTauxInfo').innerHTML = to === 'EUR' ? 'Prix, acompte et complément se saisissent en €.'
+        : (t && t.taux ? `Prix, acompte et complément en $ · taux BCE ${t.date ? 'du ' + new Date(t.date + 'T12:00:00').toLocaleDateString('fr-FR') : ''} : <b>1 $ = ${Number(t.taux).toLocaleString('fr-FR', { minimumFractionDigits: 4 })} €</b> (figé à la validation)` : '<b style="color:var(--rupture)">Taux BCE indisponible</b> : les prix de référence ne seront pas convertis, saisis les prix en $.');
+      renderNewBdcLines();
+    }
+    document.getElementById('newBdcDevise').addEventListener('change', (e) => setNewBdcDevise(e.target.value));
+
     // On fournisseur change, show lines card
     document.getElementById('newBdcFournisseur').addEventListener('change', () => {
       const fid = document.getElementById('newBdcFournisseur').value;
       document.getElementById('newBdcLignesCard').style.display = fid ? 'block' : 'none';
+      const f = currentFournisseur();
+      if (f && DEV_SYM[f.devise] && f.devise !== NEW_BDC_DEVISE) setNewBdcDevise(f.devise);
       if (fid && NEW_BDC_LINES.length === 0) addLine();
     });
 
@@ -1199,7 +1243,7 @@
           <td style="color:var(--muted);font-size:12px;" data-nom-idx="${i}">${escapeHtml(l.nom_court || '')}</td>
           <td><input class="qte" type="number" min="0" data-idx="${i}" data-field="qte_commandee" value="${l.qte_commandee}"></td>
           <td><input class="pa" type="number" step="0.01" min="0" data-idx="${i}" data-field="pa_unitaire" value="${l.pa_unitaire}"></td>
-          <td style="text-align:right;font-variant-numeric:tabular-nums;">${fmtEur((l.qte_commandee || 0) * (l.pa_unitaire || 0))}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${fmtMoney((l.qte_commandee || 0) * (l.pa_unitaire || 0), NEW_BDC_DEVISE)}</td>
           <td><button class="del-btn" data-del-idx="${i}" title="Supprimer">×</button></td>
         </tr>
       `).join('');
@@ -1218,7 +1262,7 @@
                 const d = await res.json();
                 NEW_BDC_LINES[idx].nom_court = d.referentiel.nom_court || '';
                 if (!NEW_BDC_LINES[idx].pa_unitaire && d.referentiel.pa_vs) {
-                  NEW_BDC_LINES[idx].pa_unitaire = d.referentiel.pa_vs;
+                  NEW_BDC_LINES[idx].pa_unitaire = eurToDev(d.referentiel.pa_vs); // prix de référence (€) → devise de la commande
                 }
                 renderNewBdcLines();
               } else {
@@ -1237,9 +1281,8 @@
 
     function updateTotalMontant() {
       const total = NEW_BDC_LINES.reduce((s, l) => s + (l.qte_commandee || 0) * (l.pa_unitaire || 0), 0);
-      const fourn = currentFournisseur();
-      const dev = fourn ? fourn.devise : 'EUR';
-      document.getElementById('newBdcTotalMontant').textContent = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: dev, maximumFractionDigits: 0 }).format(total);
+      const t = FX[NEW_BDC_DEVISE];
+      document.getElementById('newBdcTotalMontant').innerHTML = fmtMoney(total, NEW_BDC_DEVISE) + (NEW_BDC_DEVISE !== 'EUR' && t && t.taux && total ? `<div style="font-size:11px;font-weight:400;color:var(--muted);">≈ ${fmtEur(total * t.taux)}</div>` : '');
       // Recalcul ETA suggérée dès qu'on a au moins 1 SKU valide.
       // Flag userEtaEdited : si le user a modifié manuellement, on n'écrase pas.
       recomputeEtaFromLines();
@@ -1490,7 +1533,7 @@
           sku: it.sku,
           nom_court: it.nom_court || '',
           qte_commandee: besoin,
-          pa_unitaire: it.pa_unitaire || it.pa_vs || 0,
+          pa_unitaire: eurToDev(it.pa_unitaire || it.pa_vs || 0), // € → devise de la commande
         });
       }
       return lines;
@@ -1517,7 +1560,7 @@
         sku: r.sku,
         nom_court: r.nom_court,
         qte_commandee: r.qte_commandee,
-        pa_unitaire: r.pa_unitaire || 0,
+        pa_unitaire: r.pa_depuis_referentiel ? eurToDev(r.pa_unitaire || 0) : (r.pa_unitaire || 0), // prix du fichier = devise de la commande
       }));
       renderNewBdcLines();
       e.target.value = '';
@@ -1537,6 +1580,7 @@
         date_envoi: statut === 'envoye' ? new Date().toISOString() : null,
         date_eta: etaVal || null,
         notes: document.getElementById('newBdcNotes').value.trim() || null,
+        devise: NEW_BDC_DEVISE,
         lignes: validLignes.map(l => ({
           sku: l.sku,
           qte_commandee: l.qte_commandee,
@@ -1596,7 +1640,7 @@
           if (!r.in_referentiel) unknown++;
           const existing = NEW_BDC_LINES.find(l => l.sku === r.sku);
           if (existing) existing.qte_commandee += r.qte_commandee;
-          else NEW_BDC_LINES.push({ sku: r.sku, nom_court: r.nom_ref || r.nom_csv || '', qte_commandee: r.qte_commandee, pa_unitaire: r.pa_vs || 0 });
+          else NEW_BDC_LINES.push({ sku: r.sku, nom_court: r.nom_ref || r.nom_csv || '', qte_commandee: r.qte_commandee, pa_unitaire: eurToDev(r.pa_vs || 0) });
           added++;
         }
         if (data.numero_commande && !document.getElementById('newBdcDistribNumero').value) document.getElementById('newBdcDistribNumero').value = data.numero_commande;
@@ -1663,7 +1707,7 @@
           <td><span class="badge ${STATUT_CLS[b.statut]}">${STATUT_LABELS[b.statut] || b.statut}</span></td>
           <td style="text-align:right;">${b.nb_lignes}</td>
           <td style="text-align:right;font-variant-numeric:tabular-nums;">${b.total_qte_commandee}${b.total_qte_recue > 0 ? ` <span style="color:var(--muted);font-size:11px;">(${b.total_qte_recue} reçus)</span>` : ''}</td>
-          <td style="text-align:right;font-variant-numeric:tabular-nums;">${fmtEur(b.montant_total)}${b.devise !== 'EUR' ? ` <span style="color:var(--muted);font-size:11px;">${b.devise}</span>` : ''}</td>
+          <td style="text-align:right;font-variant-numeric:tabular-nums;">${fmtMoney(b.montant_total, b.devise)}</td>
           <td>
             <a class="action-btn" href="#bdc/${b.id}">Suivi</a>
             <button class="action-btn" onclick="openBdcDetail(${b.id})">Voir</button>
@@ -1718,7 +1762,7 @@
         { l: 'ETA', v: fmtDate(b.date_eta ? new Date(b.date_eta).toISOString() : null) },
         { l: 'Réception', v: fmtDate(b.date_reception_reelle ? new Date(b.date_reception_reelle).toISOString() : null) },
         { l: 'Lignes', v: `${b.nb_lignes} (${b.total_qte_commandee} u)` },
-        { l: 'Montant', v: `${fmtEur(b.montant_total)} ${b.devise}` },
+        { l: 'Montant', v: fmtMoney(b.montant_total, b.devise) },
       ];
       const editable = ['envoye', 'confirme', 'expedie'].includes(b.statut);
       const rows = b.lignes.map(l => {
@@ -1739,7 +1783,7 @@
               ? `<input type="date" data-ligne-id="${l.id}" data-field="date_eta_ligne" value="${etaLigneVal}" placeholder="défaut BDC" style="padding:3px 6px;border:1px solid var(--border);font-size:11px;font-family:inherit;">`
               : (l.date_eta_ligne ? fmtDate(new Date(l.date_eta_ligne).toISOString()) : '<span style="color:var(--muted);">—</span>')
             }</td>
-            <td style="text-align:right;">${l.pa_unitaire != null ? fmtEur(l.pa_unitaire) : '—'}</td>
+            <td style="text-align:right;">${l.pa_unitaire != null ? fmtMoney2(l.pa_unitaire, b.devise) : '—'}</td>
             <td style="white-space:nowrap;">
               ${editable ? `<button class="action-btn" onclick="saveBdcLigneEdit(${l.id}, ${b.id})" style="padding:3px 8px;font-size:11px;" title="Sauvegarder les overrides">💾</button>` : ''}
               <button class="action-btn" onclick="downloadCartonMarks(${l.id})" style="padding:3px 8px;font-size:11px;background:#FEF3C7;color:#B45309;border-color:#FADB7F;" title="Télécharger carton marks (Word)">📄</button>

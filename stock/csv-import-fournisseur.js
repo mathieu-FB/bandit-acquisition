@@ -149,6 +149,7 @@ function parseFournisseurCsv(csvText) {
       cip_csv: colCip >= 0 ? cleanCell(row[colCip]) : null,
       qte_commandee: qte,
       pa_unitaire: pa != null ? pa : (ref ? (ref.pa_vs != null ? ref.pa_vs : ref.pa_dernier) : null),
+      pa_depuis_referentiel: pa == null && !!ref, // prix de référence en € (à convertir si la commande est en $)
       in_referentiel: !!ref,
       nom_ref: ref ? ref.nom_court : null,
     });

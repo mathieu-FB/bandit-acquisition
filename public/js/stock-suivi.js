@@ -7,6 +7,10 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = (v, dev) => v == null ? '—' : new Intl.NumberFormat('fr-FR', { style: 'currency', currency: dev || 'EUR', maximumFractionDigits: 0 }).format(v);
+  const money2 = (v, dev) => v == null ? '—' : new Intl.NumberFormat('fr-FR', { style: 'currency', currency: dev || 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v);
+  const SYM = { EUR: '€', USD: '$' };
+  const tauxFr = (t) => t == null ? '—' : Number(t).toLocaleString('fr-FR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+  const TAUX_SRC = { bce: 'taux BCE', manuel: 'saisi à la main', paiement: 'taux réel payé', fixe: '' };
   const dateFr = (d) => d ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(d) ? d + 'T12:00:00' : d).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short', year: '2-digit' }) : '—';
   const dateInput = (ms) => ms ? new Date(ms).toISOString().slice(0, 10) : '';
   const dateTime = (ms) => new Date(ms).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -85,7 +89,7 @@
     $('suiviKpis').innerHTML = `
       <div class="card kpi"><div class="label">Commandes en cours</div><div class="value">${enCours.length}</div><div class="sub">${enCours.filter(i => i.phase === 'validation').length} à valider</div></div>
       <div class="card kpi ${bloquees.length ? 'rupture' : 'ok'}"><div class="label">Points bloquants</div><div class="value">${bloquees.length}</div><div class="sub">${bloquees.filter(i => i.severite === 2).length} critique${bloquees.filter(i => i.severite === 2).length > 1 ? 's' : ''}</div></div>
-      <div class="card kpi"><div class="label">Montant en cours</div><div class="value">${money(enCours.reduce((s, i) => s + (i.montant_total || 0), 0))}</div><div class="sub">toutes devises confondues</div></div>
+      <div class="card kpi"><div class="label">Montant en cours</div><div class="value">${money(enCours.reduce((s, i) => s + (i.montant_eur ?? i.montant_total ?? 0), 0))}</div><div class="sub">commandes en $ converties en €</div></div>
       <div class="card kpi"><div class="label">Prochaine ETA</div><div class="value">${eta ? dateFr(eta) : '—'}</div><div class="sub">${eta ? esc((enCours.find(i => i.eta === eta) || {}).fournisseur_nom || '') : 'aucune commande en transit'}</div></div>`;
     if (!items.length) { box.innerHTML = '<div class="empty-state">Aucune commande.</div>'; return; }
     box.innerHTML = `<div class="group card"><table class="sv-table"><thead><tr>
@@ -96,7 +100,7 @@
         <td class="sv-next">${i.prochaine_action ? esc(i.prochaine_action) : '<span class="sv-sub">—</span>'}</td>
         <td>${i.bloquants.length ? `<span class="sv-chip ${i.bloquants[0].level}">${esc(i.bloquants[0].message)}</span>${i.bloquants.length > 1 ? `<span class="sv-sub"> +${i.bloquants.length - 1}</span>` : ''}` : '<span class="sv-sub">—</span>'}</td>
         <td>${dateFr(i.eta)}</td>
-        <td class="num">${money(i.montant_total, i.devise)}</td>
+        <td class="num">${money(i.montant_total, i.devise)}${i.devise && i.devise !== 'EUR' && i.montant_eur != null ? `<div class="sv-sub">≈ ${money(i.montant_eur)}</div>` : ''}</td>
         <td><a class="action-btn" href="#bdc/${i.id}">Ouvrir</a></td></tr>`).join('')}
     </tbody></table></div>`;
     box.querySelectorAll('tr.sv-row').forEach(tr => tr.addEventListener('click', (e) => { if (e.target.closest('a,button')) return; location.hash = `#bdc/${tr.dataset.id}`; }));
@@ -204,7 +208,7 @@
           </div>
         </div>
         <div class="sv-facts">
-          <div class="sv-fact"><b>${money(b.montant_total, b.devise)}</b><span>Montant</span></div>
+          <div class="sv-fact"><b>${money(b.montant_total, s.devise.code)}</b><span>Montant${s.devise.code !== 'EUR' ? (s.devise.montant_eur != null ? ` · ≈ ${money(s.devise.montant_eur)}` : ' · taux inconnu') : ''}</span></div>
           <div class="sv-fact"><b>${esc(s.phase_label)}</b><span>Phase${s.jours_dans_phase != null ? ` · depuis ${s.jours_dans_phase} j` : ''}</span></div>
           <div class="sv-fact ${etaDj != null && etaDj < 0 && !s.dates.reception ? 'bad' : ''}"><b>${s.dates.eta ? dateFr(s.dates.eta) : '—'}</b><span>ETA${etaDj != null ? (etaDj < 0 ? ` · dépassée de ${-etaDj} j` : etaDj === 0 ? " · aujourd'hui" : ` · dans ${etaDj} j`) : ''}</span></div>
           <div class="sv-fact"><b>${nbDocs}<small>/${s.doc_types.length}</small></b><span>Documents</span></div>
@@ -250,8 +254,9 @@
 
         <div class="sv-pane" id="svPane-lignes" ${activePane !== 'lignes' ? 'hidden' : ''}>
           <div class="sv-pane-head"><span class="sv-sub">${s.prix.lignes.length} SKU · écart signalé au-delà de ${s.prix.seuil_pct} % du prix de référence</span>${s.phase === 'validation' && s.phases[0].taches[0].statut === 'todo' ? `<button class="btn btn-ghost btn-sm" data-act="tache" data-code="prix_verifies" data-statut="done">Marquer les prix vérifiés</button>` : ''}</div>
-          <table class="sv-table"><thead><tr><th>SKU</th><th>Produit</th><th class="num">Qté</th><th class="num">Reçue</th><th class="num">PA</th><th class="num">Prix réf.</th><th class="num">Écart</th></tr></thead><tbody>
-            ${s.prix.lignes.map(l => `<tr class="${l.alerte ? 'sv-alert' : ''}"><td><code>${esc(l.sku)}</code></td><td>${esc(l.nom_court || '')}</td><td class="num">${l.qte_commandee}</td><td class="num">${l.qte_recue || 0}</td><td class="num">${l.pa_unitaire != null ? l.pa_unitaire.toFixed(2) : '—'}</td><td class="num">${l.prix_reference != null ? l.prix_reference.toFixed(2) + ` <small>${l.source_prix}</small>` : '<span class="sv-sub">aucun</span>'}</td><td class="num ${l.alerte ? 'bad' : ''}">${l.ecart_pct != null ? (l.ecart_pct > 0 ? '+' : '') + l.ecart_pct + ' %' : '—'}</td></tr>`).join('')}
+          ${s.devise.code !== 'EUR' ? `<div class="sv-sub sv-devise-note">Prix en ${SYM[s.devise.code]} ${s.devise.code}. Prix de référence du référentiel (€) convertis ${s.devise.taux ? `au taux 1 ${SYM[s.devise.code]} = ${tauxFr(s.devise.taux)} € (${TAUX_SRC[s.devise.taux_source] || ''})` : '<b>— taux inconnu : renseigne-le dans Transport & paiements</b>'}.</div>` : ''}
+          <table class="sv-table"><thead><tr><th>SKU</th><th>Produit</th><th class="num">Qté</th><th class="num">Reçue</th><th class="num">PA (${SYM[s.devise.code]})</th><th class="num">Prix réf. (${SYM[s.devise.code]})</th><th class="num">Écart</th></tr></thead><tbody>
+            ${s.prix.lignes.map(l => `<tr class="${l.alerte ? 'sv-alert' : ''}"><td><code>${esc(l.sku)}</code></td><td>${esc(l.nom_court || '')}</td><td class="num">${l.qte_commandee}</td><td class="num">${l.qte_recue || 0}</td><td class="num">${l.pa_unitaire != null ? money2(l.pa_unitaire, s.devise.code) : '—'}${s.devise.code !== 'EUR' && l.pa_unitaire_eur != null ? `<div class="sv-sub">≈ ${money2(l.pa_unitaire_eur)}</div>` : ''}</td><td class="num">${l.prix_reference != null ? money2(l.prix_reference, s.devise.code) + ` <small>${l.source_prix}</small>` : (l.prix_reference_eur != null ? `<span class="sv-sub">${money2(l.prix_reference_eur)} (taux inconnu)</span>` : '<span class="sv-sub">aucun</span>')}${s.devise.code !== 'EUR' && l.prix_reference_eur != null && l.prix_reference != null ? `<div class="sv-sub">${money2(l.prix_reference_eur)}</div>` : ''}</td><td class="num ${l.alerte ? 'bad' : ''}">${l.ecart_pct != null ? (l.ecart_pct > 0 ? '+' : '') + l.ecart_pct + ' %' : '—'}</td></tr>`).join('')}
           </tbody></table>
         </div>
 
@@ -268,10 +273,18 @@
               <label>Devis transitaire demandé le<input type="date" name="date_demande_devis" value="${dateInput(b.date_demande_devis)}"></label>
               <label>N° de réception VS<input name="numero_reception_vs" value="${esc(b.numero_reception_vs || '')}"></label>
             </fieldset>
-            <fieldset><legend>Paiements</legend>
-              <label>Acompte — montant<input type="number" step="0.01" name="acompte_montant" value="${b.acompte_montant ?? ''}"></label>
+            <fieldset><legend>Devise &amp; taux</legend>
+              <label>Devise de la commande<select data-act="setdevise" ${s.devise.modifiable ? '' : 'disabled title="Devise figée : la commande est validée"'}><option value="EUR" ${s.devise.code === 'EUR' ? 'selected' : ''}>€ EUR</option><option value="USD" ${s.devise.code === 'USD' ? 'selected' : ''}>$ USD</option></select></label>
+              ${s.devise.code !== 'EUR' ? `<label>Taux : € pour 1 ${SYM[s.devise.code]}<input type="number" step="0.0001" min="0" name="taux_change" value="${s.devise.taux_commande ?? ''}" data-initial="${s.devise.taux_commande ?? ''}"></label>
+              <div class="sv-taux-info">${s.devise.taux_commande ? `${TAUX_SRC[s.devise.taux_commande_source] || ''}${s.devise.taux_date ? ` du ${dateFr(s.devise.taux_date)}` : ''}${s.devise.taux_fige ? ' · <b>figé à la validation</b>' : ' · figé à la validation'}` : '<b>aucun taux</b>'}${s.devise.taux_reel ? `<br>Taux réel payé : <b>${tauxFr(s.devise.taux_reel)}</b> (montants débités en €) — utilisé pour les équivalents €` : ''}
+                <br><a href="#" data-act="tauxbce">${s.devise.taux_commande ? 'Remplacer par le taux BCE du jour' : 'Récupérer le taux BCE du jour'}</a></div>` : '<div class="sv-taux-info">Commande en euros : pas de conversion.</div>'}
+            </fieldset>
+            <fieldset><legend>Paiements (${SYM[s.devise.code]} ${s.devise.code})</legend>
+              <label>Acompte — montant (${SYM[s.devise.code]})<input type="number" step="0.01" name="acompte_montant" value="${b.acompte_montant ?? ''}"></label>
+              ${s.devise.code !== 'EUR' ? `<label>Acompte — débité en €<input type="number" step="0.01" name="acompte_montant_eur" value="${b.acompte_montant_eur ?? ''}" placeholder="montant sur le relevé bancaire"></label>` : ''}
               <label>Acompte payé le<input type="date" name="acompte_date" value="${dateInput(b.acompte_date)}"></label>
-              <label>Complément — montant<input type="number" step="0.01" name="complement_montant" value="${b.complement_montant ?? ''}"></label>
+              <label>Complément — montant (${SYM[s.devise.code]})<input type="number" step="0.01" name="complement_montant" value="${b.complement_montant ?? ''}"></label>
+              ${s.devise.code !== 'EUR' ? `<label>Complément — débité en €<input type="number" step="0.01" name="complement_montant_eur" value="${b.complement_montant_eur ?? ''}" placeholder="montant sur le relevé bancaire"></label>` : ''}
               <label>Complément à payer avant le<input type="date" name="complement_echeance" value="${dateInput(b.complement_echeance)}"></label>
               <label>Complément payé le<input type="date" name="complement_date" value="${dateInput(b.complement_date)}"></label>
             </fieldset>
@@ -356,6 +369,7 @@
       else if (act === 'drivesync') { e.preventDefault(); el.disabled = true; el.textContent = 'Synchronisation…'; try { const r = await run(() => api('POST', `/api/stock/bdc/${id}/drive/sync`, {}), null); toast(r.errors ? `${r.uploaded} envoyé(s), ${r.errors} erreur(s)` : `${r.uploaded} fichier(s) envoyé(s) sur Drive`, r.errors ? 'err' : 'ok'); refresh(r.suivi); } catch { renderDetail(); } }
       else if (act === 'aide') { e.preventDefault(); aide(el.dataset.aide); }
       else if (act === 'compose') { e.preventDefault(); openCompose(el.dataset.template); }
+      else if (act === 'tauxbce') { e.preventDefault(); activePane = 'transport'; refresh(await run(() => api('POST', `/api/stock/bdc/${id}/taux/bce`, {}), 'Taux BCE du jour appliqué')); }
       else if (act === 'lirepl') {
         e.preventDefault(); toast('Lecture de la packing list par Claude…', null, 60000);
         try {
@@ -372,6 +386,16 @@
       else if (act === 'savecontacts') { e.preventDefault(); const contacts = [...box.querySelectorAll('.sv-contact')].map(r => ({ role: r.querySelector('[name=role]').value, nom: r.querySelector('[name=nom]').value.trim(), email: r.querySelector('[name=email]').value.trim(), tel: r.querySelector('[name=tel]').value.trim() })).filter(c => c.nom || c.email); activePane = 'contacts'; refresh(await run(() => api('PUT', `/api/stock/bdc/${id}/contacts`, { contacts }), 'Contacts enregistrés')); }
     });
     $('svFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) upload(e.target.dataset.type, f); });
+    // Devise de la commande (avant validation) : conversion des prix proposée.
+    const devSel = box.querySelector('[data-act=setdevise]');
+    if (devSel) devSel.addEventListener('change', async () => {
+      const to = devSel.value, from = current.devise.code;
+      const nb = current.prix.lignes.filter(l => l.pa_unitaire != null).length;
+      const convertir = nb ? confirm(`Passer la commande de ${SYM[from]} en ${SYM[to]}.\n\nOK : convertir les ${nb} prix au taux BCE du jour.\nAnnuler : garder les montants tels quels (ils étaient déjà en ${SYM[to]}).`) : false;
+      activePane = 'transport';
+      try { refresh(await run(() => api('PUT', `/api/stock/bdc/${id}/devise`, { devise: to, convertir }), `Devise : ${to}${convertir ? ' — prix convertis' : ''}`)); }
+      catch { devSel.value = from; }
+    });
     // Type de commande (select dans l'en-tête) — change les tâches attendues.
     const typeSel = box.querySelector('[data-act=settype]');
     if (typeSel) typeSel.addEventListener('change', async () => {
@@ -395,6 +419,8 @@
       e.preventDefault();
       const fd = new FormData(e.target); const patch = {};
       for (const [k, v] of fd.entries()) patch[k] = v === '' ? null : v;
+      const tx = e.target.querySelector('[name=taux_change]');
+      if (tx && String(tx.value) === String(tx.dataset.initial)) delete patch.taux_change; // inchangé : reste « taux BCE »
       activePane = 'transport';
       refresh(await run(() => api('PUT', `/api/stock/bdc/${id}/infos`, patch), 'Infos enregistrées'));
     });
